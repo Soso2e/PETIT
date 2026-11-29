@@ -260,7 +260,7 @@ body.petit-chat-screen { padding-bottom: 0; }
 body.petit-chat-screen .universe-shell { height: 100dvh; min-height: 0; overflow: hidden; }
 body.petit-chat-screen .universe-main { height: 100dvh; min-height: 0; padding: 0 !important; overflow: hidden; }
 body.petit-chat-screen [data-view-panel="chat"] {
-  position: fixed; inset: calc(var(--petit-work-top) + 60px) 16px calc(var(--petit-bottom-nav-height, calc(78px + env(safe-area-inset-bottom))) + 12px) var(--petit-content-left);
+  position: fixed; inset: calc(var(--petit-work-top) + 42px) 16px calc(var(--petit-bottom-nav-height, calc(78px + env(safe-area-inset-bottom))) + 4px) var(--petit-content-left);
   width: auto; max-width: 1040px; margin-inline: auto; min-height: 0; overflow: hidden;
 }
 body.petit-chat-screen .chat-layout { display: block; height: 100%; min-height: 0; }
@@ -295,7 +295,7 @@ body.petit-chat-screen .chat-voice-options > select {
   body:has(#petit-desktop-toolbar) { --petit-work-top: calc(120px + env(safe-area-inset-top)); }
   body.petit-chat-screen [data-view-panel="chat"] {
     position: fixed;
-    inset: calc(var(--petit-work-top) + 54px) 12px calc(var(--petit-bottom-nav-height, calc(72px + env(safe-area-inset-bottom))) + 12px) 12px;
+    inset: var(--petit-work-top) 12px calc(var(--petit-bottom-nav-height, calc(78px + env(safe-area-inset-bottom))) + 4px) 12px;
     width: auto;
     max-width: none;
     transition: bottom 0.2s ease;
@@ -311,7 +311,7 @@ body.petit-chat-screen .chat-voice-options > select {
 
 @media (max-width: 640px) {
   body.petit-chat-screen [data-view-panel="chat"] {
-    inset: calc(var(--petit-work-top) + 50px) 8px calc(var(--petit-bottom-nav-height, calc(72px + env(safe-area-inset-bottom))) + 10px) 8px;
+    inset: var(--petit-work-top) 8px calc(var(--petit-bottom-nav-height, calc(78px + env(safe-area-inset-bottom))) + 4px) 8px;
   }
   body.petit-chat-screen:is(.petit-chat-input-focused, .petit-keyboard-open) [data-view-panel="chat"] {
     bottom: calc(var(--petit-keyboard-inset, 0px) + max(8px, env(safe-area-inset-bottom)));
