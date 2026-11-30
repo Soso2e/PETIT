@@ -18,10 +18,10 @@ body:has(.universe-shell) {
 
 /* ---------- Chat: conversation column ---------- */
 body .chat-panel { display: flex; flex-direction: column; gap: 0; }
+body.petit-chat-screen .universe-topbar .petit-corner-status { display: none !important; }
+body.petit-chat-screen.petit-rubber-dock-ready .universe-topbar { display: none !important; }
 body.petit-chat-screen [data-view-panel="chat"] { max-width: 820px; }
-body.petit-chat-screen .chat-panel .section-head {
-  min-height: 0; padding: 0 2px 2px; gap: 8px; align-items: center;
-}
+body.petit-chat-screen .chat-panel .section-head { display: none !important; }
 body.petit-chat-screen .chat-head-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 body.petit-chat-screen .chat-voice-options > summary {
   display: inline-flex; align-items: center; min-height: 28px; padding: 0 10px;
@@ -365,13 +365,15 @@ body .development-advanced > summary { font-size: 13px; color: var(--ui-dim); pa
   body:not(.petit-univ-active):not(.petit-chat-screen) .universe-main { padding-top: calc(var(--petit-work-top) + 50px) !important; }
   body .universe-main { padding-inline: 14px !important; }
 
+  body.petit-chat-screen { --petit-chat-top: max(8px, env(safe-area-inset-top)); }
+  body.petit-chat-screen:has(#petit-desktop-toolbar) { --petit-chat-top: calc(56px + env(safe-area-inset-top)); }
   body.petit-chat-screen [data-view-panel="chat"] {
-    inset: var(--petit-work-top) 10px calc(var(--petit-bottom-nav-height, calc(78px + env(safe-area-inset-bottom))) + 4px) 10px;
+    inset: var(--petit-chat-top) 10px calc(var(--petit-bottom-nav-height, calc(78px + env(safe-area-inset-bottom))) + 4px) 10px;
   }
   body.petit-chat-screen:is(.petit-chat-input-focused, .petit-keyboard-open) [data-view-panel="chat"] {
     bottom: calc(var(--petit-keyboard-inset, 0px) + max(8px, env(safe-area-inset-bottom)));
   }
-  body.petit-chat-screen .chat-panel .section-head { min-height: 0; padding: 0 0 2px; }
+  body.petit-chat-screen .chat-panel .section-head { display: none !important; }
 
   /* Bottom tab bar: flatter, iOS-like. */
   body .universe-topbar .view-tabs.petit-corner-nav {
