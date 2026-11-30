@@ -129,7 +129,7 @@ def _preview_diagnostics(digest: dict) -> list[str]:
             )
         elif dropped_facts:
             notes.append(
-                f"サーバーチャンネルでは公開可能な項目（完了・進行・次の予定）のみ対象のため、"
+                f"サーバーチャンネルでは公開可能な項目（完了・進行・次の予定・TIPS）のみ対象のため、"
                 f"抽出した項目 {dropped_facts}件 が除外されました。"
             )
     source_errors = diag.get("source_errors") or {}

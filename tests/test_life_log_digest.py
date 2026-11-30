@@ -482,6 +482,50 @@ def test_prompts_exclude_private_content_briefly():
     assert "人間関係" in life_log._EXTRACT_SYSTEM
 
 
+def test_prompts_focus_on_development_and_tips():
+    assert "開発" in life_log._EXTRACT_SYSTEM and "TIPS" in life_log._EXTRACT_SYSTEM
+    assert "日常" in life_log._EXTRACT_SYSTEM
+    assert "tip" in life_log._EXTRACT_SYSTEM
+    assert "tips" in life_log._MERGE_SYSTEM and "開発" in life_log._MERGE_SYSTEM
+    assert "開発" in life_log._COMPOSE_SYSTEM and "TIPS" in life_log._COMPOSE_SYSTEM
+
+
+def test_shared_audience_keeps_tips_and_fallback_renders_tips(env, monkeypatch):
+    class WithTip(FakeLLM):
+        def __call__(self, profile, system, user, max_tokens):
+            if "記録整理係" in system:
+                self.calls.append(("extract", profile, user))
+                return json.dumps({"facts": [
+                    {"kind": "tip", "project": "PETIT", "text": "SQLiteのWAL有効化でロック競合を減らせる", "src": 1},
+                    {"kind": "life", "project": "", "text": "昼にラーメンを食べた", "src": 1},
+                ]})
+            if "事実リスト" in system:
+                self.calls.append(("merge", profile, user))
+                return json.dumps({
+                    "headline": "TIPSの整理",
+                    "projects": [],
+                    "tips": ["SQLiteのWAL有効化でロック競合を減らせる"],
+                    "next": [],
+                })
+            return super().__call__(profile, system, user, max_tokens)
+
+    fake = WithTip()
+    monkeypatch.setattr(life_log, "_llm", fake)
+    monkeypatch.setattr(life_log, "deepseek_configured", lambda: True)
+    write(env, "chatgpt/2026-11-23.md", "- SQLiteのWALについてメモ\n- 昼にラーメン")
+    shared = life_log.generate("2026-11-23", audience="shared")
+    assert shared["status"] == "ok"
+    merge_input = next(c[2] for c in fake.calls if c[0] == "merge")
+    assert "WAL有効化" in merge_input and "ラーメン" not in merge_input
+    assert shared["payload"]["tips"] == ["SQLiteのWAL有効化でロック競合を減らせる"]
+
+    fallback_structured = life_log._fallback_merge([
+        {"kind": "tip", "project": "PETIT", "text": "SQLiteのWAL有効化でロック競合を減らせる", "src": 1},
+    ])
+    rendered = life_log.render(date(2026, 11, 23), fallback_structured)
+    assert "**TIPS・知見**" in rendered and "WAL有効化" in rendered
+
+
 def test_shared_audience_keeps_work_only(env, monkeypatch):
     class Mixed(FakeLLM):
         def __call__(self, profile, system, user, max_tokens):
