@@ -113,7 +113,12 @@ flowchart TD
     Kind -->|"Antigravity CLI / Codex / Claude Code"| CLIStep["構造化応答検証まで本文は流さず<br/>フェーズ表示のみ"]
     StreamAPI --> HasTool{tool_calls あり?<br/>または Brain Fallback?}
     HasTool -->|yes| Reset["turn_stream.reset_text<br/>途中ドラフトを破棄して Tool 実行へ"]
-    HasTool -->|no| Ledger["store.finish (SQLite turns / conversations)"]
+    HasTool -->|no| Guard{書き込みTool未実行で<br/>操作完了を主張?}
+    Guard -->|"初回 (1回まで)"| RetryGuard["turn_stream.reset_text<br/>訂正指示を積んで再実行 (unverified_mutation_guard)"]
+    Guard -->|"再試行後も未実行"| Notice["未反映のシステム注記を末尾へ付与"]
+    Guard -->|no| Ledger["store.finish (SQLite turns / conversations)"]
+    RetryGuard --> Loop
+    Notice --> Ledger
     CLIStep --> Ledger
     Reset --> Loop
     Ledger --> Close["turn_stream.close(status)"]

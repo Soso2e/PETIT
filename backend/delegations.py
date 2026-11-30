@@ -26,7 +26,7 @@ CLAUDE_MODEL_LABELS = {"sonnet": "Sonnet", "haiku": "Haiku"}
 TOOLS = {"delegate_to_agent", "get_delegation_status", "cancel_delegation"}
 # First-call schemas for the Front Brain. Approval Tools stay behind discover_tools.
 FRONT_DIRECT = {"get_work_status", "start_work_session", "update_work_session", "record_past_work", "delete_work_session",
-                "create_task", "complete_task", "create_reminder", "search_memory",
+                "create_task", "update_task", "complete_task", "create_reminder", "search_memory",
                 "delegate_to_agent", "get_delegation_status", "list_coding_repositories", "add_coding_repository",
                 "propose_development_job", "get_coding_task_status", "list_development_threads"}
 # Mail bodies stay away from the Front Brain; a delegated CLI can still read them.
