@@ -472,6 +472,40 @@
   let lastUsage = 0;
   let workspaceLoading = false;
   let threadRequestSeq = 0;
+  let syncedModelThreadId = null;
+  let syncedModelJobId = null;
+  let modelSelectionTouched = false;
+
+  function autoOptionLabel(latest = null) {
+    if (currentView === "thread" && latest) {
+      const label = latest.selection?.label || latest.provider || "";
+      if (label) return "自動（継続: " + label + "）";
+    }
+    return "自動（残量優先）";
+  }
+
+  function updateAutoModelOption(latest = null) {
+    const autoOpt = form.elements.model_key?.querySelector('option[value="auto"]');
+    if (autoOpt) autoOpt.textContent = autoOptionLabel(latest);
+  }
+
+  function syncThreadComposerDefaults(data, threadChanged) {
+    const jobsList = Array.isArray(data?.jobs) ? data.jobs : [];
+    const latest = jobsList[jobsList.length - 1] || null;
+    updateAutoModelOption(latest);
+    const threadId = data?.thread_id || null;
+    const latestJobId = latest?.id || null;
+    if (threadChanged) modelSelectionTouched = false;
+    if (!modelSelectionTouched && (threadChanged || syncedModelThreadId !== threadId || syncedModelJobId !== latestJobId)) {
+      if (form.elements.model_key) form.elements.model_key.value = "auto";
+      if (form.elements.effort) {
+        const effort = latest?.selection?.effort;
+        form.elements.effort.value = effort && ["low", "medium", "high"].includes(effort) ? effort : "medium";
+      }
+      syncedModelThreadId = threadId;
+      syncedModelJobId = latestJobId;
+    }
+  }
 
   function moveComposer(slot, repo = "") {
     if (composer.parentElement !== slot) {
@@ -487,11 +521,22 @@
   }
 
   function show(view) {
+    const prevView = currentView;
     currentView = view;
     for (const [name, element] of Object.entries(levels)) element.hidden = name !== view;
     const slot = view === "home" ? $("development-home-compose")
       : view === "repo" ? $("development-repo-compose") : $("development-thread-compose");
     moveComposer(slot, view === "home" ? "" : currentRepo);
+    if (view !== "thread") {
+      updateAutoModelOption(null);
+      if (prevView === "thread") {
+        syncedModelThreadId = null;
+        syncedModelJobId = null;
+        modelSelectionTouched = false;
+        if (form.elements.model_key) form.elements.model_key.value = "auto";
+        if (form.elements.effort) form.elements.effort.value = "medium";
+      }
+    }
   }
 
   const attentionPriority = {
@@ -1256,6 +1301,7 @@
       const waiting = data.jobs.filter((job) => noticed.has(job.status)).map((job) => job.id);
       if (waiting.length && !panel.hidden) window.PetitIslandStatus?.acknowledgeReviews?.(waiting);
       const latest = data.jobs[data.jobs.length - 1];
+      syncThreadComposerDefaults(data, threadChanged);
       $("development-thread-meta").textContent = [
         data.repository || "リポジトリなし", latest?.provider || "CLI未選択",
         latest ? statusLabel(latest.status) : "未開始",
@@ -1381,7 +1427,8 @@
     select.value = currentView === "home" ? selected : currentRepo;
     const model = form.elements.model_key;
     const modelValue = model.value;
-    model.replaceChildren(new Option("自動（残量優先）", "auto"),
+    const latestJob = currentView === "thread" ? (currentThread?.jobs || []).slice(-1)[0] || null : null;
+    model.replaceChildren(new Option(autoOptionLabel(latestJob), "auto"),
       ...data.models.map((item) => new Option(item.label, item.key)));
     model.value = modelValue || "auto";
     const list = $("development-root-list");
@@ -1441,6 +1488,8 @@
     });
   }
 
+  form.elements.model_key?.addEventListener("change", () => { modelSelectionTouched = true; });
+  form.elements.effort?.addEventListener("change", () => { modelSelectionTouched = true; });
   form.addEventListener("input", () => { requestId = undefined; });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1464,6 +1513,7 @@
       });
       requestId = undefined;
       newThreadId = undefined;
+      modelSelectionTouched = false;
       if (form.elements.goal.value === input.goal) {
         form.elements.goal.value = "";
         devPromptBox?.fit();

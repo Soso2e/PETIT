@@ -354,7 +354,35 @@ def create(request_id, repository, goal, provider, *, approved=False, task_id=No
     return {"job_id": job_id, "task_id": task_id, "created": True, "started": approved, "status": "queued" if approved else "proposed"}
 
 
-def create_development(request_id, repository, goal, model_key="auto", effort="medium", lightweight=False,
+def _latest_thread_selection(thread_id):
+    """Return (model_key, effort) from the most recent job in the thread, if any."""
+    if not thread_id:
+        return None, None
+    with db.get_connection() as connection:
+        row = connection.execute(
+            "SELECT j.provider, j.model, r.selection_json "
+            "FROM coding_jobs j JOIN coding_job_routes r ON r.job_id=j.id "
+            "WHERE r.thread_id=? ORDER BY j.created_at DESC, j.id DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+    if not row:
+        return None, None
+    try:
+        selection = json.loads(row["selection_json"] or "{}")
+    except ValueError:
+        selection = {}
+    if not isinstance(selection, dict):
+        selection = {}
+    model_key = selection.get("model_key")
+    if model_key not in development_models.MODELS:
+        model_key = development_models.infer_model_key(row["provider"], row["model"])
+    effort = selection.get("effort")
+    if effort not in development_models.EFFORTS:
+        effort = None
+    return model_key, effort
+
+
+def create_development(request_id, repository, goal, model_key="auto", effort=None, lightweight=False,
                        *, direct=False, thread_id=None, turn_id=None, discord_target: dict | None = None):
     ensure_schema()
     goal = goal.strip()
@@ -380,7 +408,17 @@ def create_development(request_id, repository, goal, model_key="auto", effort="m
     if root and mode == "pc":
         development_pc.host_path(str(root), directory=True)
     head = git(root, "rev-parse", "HEAD").strip() if mode == "git" else ""
-    provider, model, selection = development_models.select(model_key, effort, lightweight)
+    preferred_model_key = None
+    inherited_effort = None
+    if thread_id and (model_key == "auto" or effort is None):
+        preferred_model_key, inherited_effort = _latest_thread_selection(thread_id)
+    resolved_effort = effort if effort is not None else (inherited_effort or "medium")
+    provider, model, selection = development_models.select(
+        model_key,
+        resolved_effort,
+        lightweight,
+        preferred_model_key=preferred_model_key if model_key == "auto" else None,
+    )
     job_id, now = uuid4().hex, db.now_iso()
     status = "queued" if direct else "proposed"
     with db.write_transaction() as connection:

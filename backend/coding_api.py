@@ -48,7 +48,7 @@ class DevelopmentRequest(BaseModel):
     repository: str = Field(default="", max_length=1000)
     goal: str = Field(min_length=1, max_length=8000)
     model_key: Literal["auto", "claude_opus", "claude_sonnet", "codex_sol", "antigravity_hydrogen", "antigravity_neon"] = "auto"
-    effort: Literal["low", "medium", "high"] = "medium"
+    effort: Literal["low", "medium", "high"] | None = None
     lightweight: bool = False
     thread_id: str | None = Field(default=None, min_length=1, max_length=200)
 

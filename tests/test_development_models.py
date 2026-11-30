@@ -191,3 +191,31 @@ def test_provider_usage_returns_four_providers_with_deepseek_cost(monkeypatch):
     assert providers[1]["configured"] is False
     assert providers[2]["estimated"] is True and providers[2]["permitted"] is False
     assert providers[3]["today_cost_usd"] == 0.042 and providers[3]["available"] is True
+
+
+def test_auto_prefers_thread_preferred_model_when_available_and_falls_back_when_unavailable(monkeypatch):
+    quotas = {
+        "antigravity_hydrogen": {"available": True, "five_hour": 95, "weekly": 90},
+        "antigravity_neon": {"available": True, "five_hour": 95, "weekly": 90},
+        "codex_sol": {"available": True, "five_hour": 60, "weekly": 50},
+        "claude_opus": {"available": True, "five_hour": 70, "weekly": 70},
+        "claude_sonnet": {"available": False, "five_hour": 0, "weekly": 70},
+    }
+    monkeypatch.setattr(models, "usage", lambda: quotas)
+
+    # Available preferred model wins over Antigravity Hydrogen in auto mode.
+    provider, model, selection = models.select("auto", "high", preferred_model_key="codex_sol")
+    assert (provider, model, selection["model_key"]) == ("codex", "gpt-6.2-sol", "codex_sol")
+
+    # Unavailable preferred model falls back to normal auto selection.
+    provider, model, selection = models.select("auto", "medium", preferred_model_key="claude_sonnet")
+    assert (provider, model, selection["model_key"]) == ("antigravity_cli", "gemini-4-hydrogen-medium", "antigravity_hydrogen")
+
+
+def test_infer_model_key_resolves_stored_provider_and_model():
+    assert models.infer_model_key("antigravity_cli", "gemini-4-neon-high") == "antigravity_neon"
+    assert models.infer_model_key("antigravity_cli", "gemini-4-hydrogen-medium") == "antigravity_hydrogen"
+    assert models.infer_model_key("claude_code", "opus") == "claude_opus"
+    assert models.infer_model_key("claude_code", "sonnet") == "claude_sonnet"
+    assert models.infer_model_key("codex", "gpt-6.1-sol") == "codex_sol"
+    assert models.infer_model_key("unknown_provider", "foo") is None

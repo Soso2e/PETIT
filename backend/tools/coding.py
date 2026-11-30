@@ -50,7 +50,7 @@ def add_coding_repository(path: str):
           "required": ["repository", "goal"], "additionalProperties": False},
       risk="low_risk_write")
 def propose_development_job(repository: str, goal: str, dev_thread_id: str | None = None,
-                            model_key="auto", effort="medium", lightweight=False):
+                            model_key="auto", effort=None, lightweight=False):
     from .. import delegations, development_threads
     request_id, thread_id = request_context.current_ids()
     if not request_context.current_is_admin() or request_context.local_only() or delegations.is_work_thread(thread_id):

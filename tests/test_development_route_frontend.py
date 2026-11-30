@@ -143,3 +143,14 @@ def test_develop_goal_submits_on_enter_with_ime_guard():
     assert "event.isComposing || event.keyCode === 229" in script
     assert "if (event.key !== \"Enter\" || event.shiftKey) return;" in script
     assert "form.requestSubmit();" in script
+
+
+def test_develop_thread_composer_syncs_auto_continuation_and_preserves_manual_override():
+    script = read("development.js")
+    assert "function autoOptionLabel(latest = null)" in script
+    assert '"自動（継続: " + label + "）"' in script
+    assert "function syncThreadComposerDefaults(data, threadChanged)" in script
+    assert "let modelSelectionTouched = false;" in script
+    assert 'form.elements.model_key?.addEventListener("change"' in script
+    assert 'form.elements.effort?.addEventListener("change"' in script
+    assert "syncThreadComposerDefaults(data, threadChanged);" in script
