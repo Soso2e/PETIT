@@ -191,24 +191,40 @@ def usage(*, allow_stale=True):
         return _probe_and_store(eligible, generation)
 
 
-def select(key, effort, lightweight=False):
+def infer_model_key(provider, model=""):
+    """Infer a MODELS key from stored provider/model when selection_json lacks model_key."""
+    model = str(model or "")
+    for key, (item_provider, base_model, _) in MODELS.items():
+        if item_provider != provider:
+            continue
+        if model == base_model or model.startswith(base_model + "-"):
+            return key
+    for key, (item_provider, _, _) in MODELS.items():
+        if item_provider == provider:
+            return key
+    return None
+
+
+def select(key, effort, lightweight=False, *, preferred_model_key=None):
     if effort not in EFFORTS or key not in {"auto", *MODELS}:
         raise ValueError("開発モデル・Effortを選択してください。")
     quotas = usage()
     try:
-        return _choose(key, effort, lightweight, quotas)
+        return _choose(key, effort, lightweight, quotas, preferred_model_key=preferred_model_key)
     except ValueError:
         with _lock:
             served_stale = bool(_cache and _cache[2] is quotas and time.monotonic() - _cache[1] >= FRESH_SECONDS)
         if not served_stale:
             raise
         # An older result must not turn a request down: a quota window may have reset since. Ask the CLIs now.
-        return _choose(key, effort, lightweight, usage(allow_stale=False))
+        return _choose(key, effort, lightweight, usage(allow_stale=False), preferred_model_key=preferred_model_key)
 
 
-def _choose(key, effort, lightweight, quotas):
+def _choose(key, effort, lightweight, quotas, preferred_model_key=None):
     if key == "auto":
-        if quotas["antigravity_hydrogen"]["available"]:
+        if preferred_model_key in MODELS and (quotas.get(preferred_model_key) or {}).get("available"):
+            key = preferred_model_key
+        elif quotas["antigravity_hydrogen"]["available"]:
             key = "antigravity_hydrogen"
         else:
             candidates = [k for k in MODELS if quotas[k]["available"]]

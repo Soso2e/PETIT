@@ -338,3 +338,76 @@ def test_thread_triage_rename_and_delete(repository, client, development_quota):
     development_threads.sync_chat_threads()
     after_sync = [t["thread_id"] for t in development_threads.list_threads(repository=root)]
     assert after_sync == ["t-later", "t-active"]
+
+
+def test_thread_continuation_inherits_latest_job_model_and_effort_and_falls_back_on_quota_exhaustion(
+    repository, client, monkeypatch
+):
+    from backend import development_models
+
+    admin(client)
+    root = str(repository)
+    quotas = {
+        "antigravity_hydrogen": {"available": True, "five_hour": 95, "weekly": 95, "label": "Antigravity Hydrogen"},
+        "antigravity_neon": {"available": True, "five_hour": 95, "weekly": 95, "label": "Antigravity Neon"},
+        "codex_sol": {"available": True, "five_hour": 70, "weekly": 70, "label": "Codex Sol 6.2"},
+        "claude_opus": {"available": True, "five_hour": 80, "weekly": 80, "label": "Claude Opus 5.5"},
+        "claude_sonnet": {"available": True, "five_hour": 80, "weekly": 80, "label": "Claude Sonnet 5.5"},
+    }
+    monkeypatch.setattr(development_models, "usage", lambda allow_stale=True: quotas)
+
+    assert client.post("/api/coding/threads", json={
+        "thread_id": "inherit-cli", "repository": root, "title": "CLI引き継ぎテスト"
+    }).status_code == 200
+
+    # 1st job explicitly chooses codex_sol + high.
+    first = client.post("/api/coding/jobs/start", json={
+        "thread_id": "inherit-cli", "request_id": "inh-1",
+        "repository": root, "goal": "最初の作業", "model_key": "codex_sol", "effort": "high",
+    })
+    assert first.status_code == 200, first.text
+    assert first.json()["provider"] == "codex"
+    assert first.json()["selection"]["model_key"] == "codex_sol"
+    assert first.json()["selection"]["effort"] == "high"
+
+    # 2nd job uses model_key="auto" and omits effort -> inherits codex_sol + high even though Hydrogen is available.
+    second = client.post("/api/coding/jobs/start", json={
+        "thread_id": "inherit-cli", "request_id": "inh-2",
+        "repository": root, "goal": "続きの作業", "model_key": "auto",
+    })
+    assert second.status_code == 200, second.text
+    assert second.json()["provider"] == "codex"
+    assert second.json()["selection"]["model_key"] == "codex_sol"
+    assert second.json()["selection"]["effort"] == "high"
+
+    # 3rd job explicitly switches to claude_sonnet + low.
+    third = client.post("/api/coding/jobs/start", json={
+        "thread_id": "inherit-cli", "request_id": "inh-3",
+        "repository": root, "goal": "別CLIでレビュー", "model_key": "claude_sonnet", "effort": "low",
+    })
+    assert third.status_code == 200, third.text
+    assert third.json()["provider"] == "claude_code"
+    assert third.json()["selection"]["model_key"] == "claude_sonnet"
+    assert third.json()["selection"]["effort"] == "low"
+
+    # 4th job with auto inherits the latest job (claude_sonnet + low).
+    fourth = client.post("/api/coding/jobs/start", json={
+        "thread_id": "inherit-cli", "request_id": "inh-4",
+        "repository": root, "goal": "レビュー指摘の修正", "model_key": "auto",
+    })
+    assert fourth.status_code == 200, fourth.text
+    assert fourth.json()["provider"] == "claude_code"
+    assert fourth.json()["selection"]["model_key"] == "claude_sonnet"
+    assert fourth.json()["selection"]["effort"] == "low"
+
+    # When claude_sonnet runs out of quota, auto falls back to available default (antigravity_hydrogen).
+    quotas["claude_sonnet"]["available"] = False
+    quotas["claude_sonnet"]["five_hour"] = 0
+    fifth = client.post("/api/coding/jobs/start", json={
+        "thread_id": "inherit-cli", "request_id": "inh-5",
+        "repository": root, "goal": "枠切れ後の継続", "model_key": "auto",
+    })
+    assert fifth.status_code == 200, fifth.text
+    assert fifth.json()["provider"] == "antigravity_cli"
+    assert fifth.json()["selection"]["model_key"] == "antigravity_hydrogen"
+    assert fifth.json()["selection"]["effort"] == "low"
