@@ -362,7 +362,7 @@ def _latest_thread_selection(thread_id):
         row = connection.execute(
             "SELECT j.provider, j.model, r.selection_json "
             "FROM coding_jobs j JOIN coding_job_routes r ON r.job_id=j.id "
-            "WHERE r.thread_id=? ORDER BY j.created_at DESC, j.id DESC LIMIT 1",
+            "WHERE r.thread_id=? ORDER BY j.created_at DESC, j.rowid DESC LIMIT 1",
             (thread_id,),
         ).fetchone()
     if not row:
