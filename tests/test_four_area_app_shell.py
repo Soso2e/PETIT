@@ -133,6 +133,18 @@ class FourAreaAppShellTests(unittest.TestCase):
         self.assertIn('petit-chat-input-focused', chat_input_js)
         self.assertIn('petit-keyboard-open', ui_prefs_js)
 
+    def test_chat_screen_hides_top_header_and_expands_history_area(self):
+        polish_style = (FRONTEND / "petit-ui-polish.css").read_text(encoding="utf-8")
+        modern_style = (FRONTEND / "petit-modern.css").read_text(encoding="utf-8")
+
+        for style in (polish_style, modern_style):
+            self.assertIn("body.petit-chat-screen .universe-topbar .petit-corner-status { display: none !important; }", style)
+            self.assertIn("body.petit-chat-screen.petit-rubber-dock-ready .universe-topbar { display: none !important; }", style)
+            self.assertIn("body.petit-chat-screen .chat-panel .section-head { display: none !important; }", style)
+            self.assertIn("--petit-chat-top", style)
+
+        self.assertNotIn("inset: calc(var(--petit-work-top) + 42px)", polish_style)
+
 
 if __name__ == "__main__":
     unittest.main()
