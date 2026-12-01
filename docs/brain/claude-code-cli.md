@@ -39,4 +39,4 @@ Concept §4 のExecutor順位（Antigravity CLI ＞ Codex ＞ **Claude Code** �
 | 実Chromiumでの設定画面（診断・モデル候補保存・接続順・切断） | 確認済み（`scripts/test-setup-ui.cjs` の該当部分。agy未導入の後半は未実施） |
 | Windows / macOS の実端末、本人アカウントでのログイン・利用枠 | **未確認** |
 | 自作アプリから呼び出す使い方の契約上の扱い | **未確認**（Concept §10） |
-| 利用枠の残量 | 取得できないため `unknown`。`total_cost_usd` は目安として記録するだけで請求額ではない |
+| 利用枠の残量 | Develop のモデル選択では `statusLine` フックのキャッシュ（`scripts/claude_statusline_cache.py`）＋1日1回上限の OAuth API フォールバックで実測値を取得し、未取得・期限切れ時は PETIT 内の実行回数から推定表示する。会話 Executor の `total_cost_usd` は目安として記録するだけで請求額ではない |

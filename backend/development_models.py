@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 
-from . import antigravity_cli, antigravity_cli_brain, brain_priority, claude_code_brain, codex_brain, db, deepseek_usage, setup_store
+from . import antigravity_cli, antigravity_cli_brain, brain_priority, claude_code_brain, claude_usage, codex_brain, db, deepseek_usage, setup_store
 
 MODELS = {
     "claude_sonnet": ("claude_code", "sonnet", "Claude Sonnet 5.5"),
@@ -87,10 +87,28 @@ def _codex():
                           remaining("secondary"), model)}
 
 
+def _claude_usage_limit_since(since_ts: float) -> bool:
+    since = datetime.fromtimestamp(since_ts, tz=timezone.utc).isoformat(timespec="seconds")
+    with db.get_connection() as connection:
+        row = connection.execute(
+            "SELECT 1 FROM coding_job_events e JOIN coding_jobs j ON j.id=e.job_id "
+            "WHERE j.provider='claude_code' AND e.created_at>=? AND e.kind='usage_limit' LIMIT 1",
+            (since,),
+        ).fetchone()
+    return row is not None
+
+
 def _claude():
     auth = claude_code_brain.auth_status()
     if auth["authentication"] != "logged_in" or not auth.get("subscription"):
         return {}
+    measured = claude_usage.get_measured_usage()
+    if measured is not None:
+        five = 0 if _claude_usage_limit_since(measured["updated_at"]) else measured["five_hour"]
+        entry = {"authenticated": True, "five_hour": five, "weekly": measured.get("weekly"), "estimated": False}
+        return {"claude_opus": entry, "claude_sonnet": dict(entry)}
+
+    # Fallback when neither statusLine cache nor daily OAuth usage is available:
     # PETIT can count its own requests only. The budgets below are routing weights,
     # independent of the Anthropic plan and of usage outside this installation.
     def remaining(hours, budget):
@@ -104,8 +122,8 @@ def _claude():
 
     five, limited = remaining(5, 40)
     weekly, _ = remaining(168, 200)
-    limits = (True, 0 if limited else five, weekly)
-    return {"claude_opus": limits, "claude_sonnet": limits}
+    entry = {"authenticated": True, "five_hour": 0 if limited else five, "weekly": weekly, "estimated": True}
+    return {"claude_opus": entry, "claude_sonnet": dict(entry)}
 
 
 PROBES = {"antigravity_cli": _agy, "codex": _codex, "claude_code": _claude}
@@ -126,9 +144,18 @@ def _collect(eligible):
                 accounts.update(result)
     result = {}
     for key, (provider, _, label) in MODELS.items():
-        authenticated, five, weekly, *resolved = accounts.get(key, (None, None, None))
+        entry = accounts.get(key, (None, None, None))
+        if isinstance(entry, dict):
+            authenticated = entry.get("authenticated")
+            five = entry.get("five_hour")
+            weekly = entry.get("weekly")
+            estimated = bool(entry.get("estimated", False))
+            resolved = [entry["model"]] if "model" in entry else []
+        else:
+            authenticated, five, weekly, *resolved = entry
+            estimated = provider == "claude_code"
         result[key] = {"provider": provider, "label": label, "authenticated": authenticated,
-                       "five_hour": five, "weekly": weekly, "estimated": provider == "claude_code",
+                       "five_hour": five, "weekly": weekly, "estimated": estimated,
                        "available": provider in eligible and authenticated is True and five != 0 and weekly != 0}
         if resolved:
             model = resolved[0]
