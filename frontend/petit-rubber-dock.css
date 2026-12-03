@@ -160,12 +160,18 @@ html[data-theme="light"] .petit-rubber-dock {
 .petit-dock-panel {
   padding: 18px 18px 8px;
   max-height: min(360px, calc(100dvh - 84px - env(safe-area-inset-bottom)));
-  overflow-y: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
+  scrollbar-width: none;
   pointer-events: none;
 }
 
+.petit-dock-panel::-webkit-scrollbar {
+  display: none;
+}
+
 .petit-dock-panel.on {
+  overflow-y: auto;
   pointer-events: auto;
 }
 

@@ -143,6 +143,17 @@ class UnifiedUiSystemTests(unittest.TestCase):
         self.assertIn("--petit-scroll-jump-chat-bottom", shell_css)
         self.assertIn("--petit-scroll-jump-chat-bottom", shell_js)
 
+    def test_rubber_dock_panel_hides_scrollbar_when_closed_and_visually_suppresses_it(self) -> None:
+        dock_css = (FRONTEND / "petit-rubber-dock.css").read_text(encoding="utf-8")
+        panel_match = re.search(r"\.petit-dock-panel\s*\{([^}]*)\}", dock_css)
+        panel_on_match = re.search(r"\.petit-dock-panel\.on\s*\{([^}]*)\}", dock_css)
+        self.assertIsNotNone(panel_match)
+        self.assertIsNotNone(panel_on_match)
+        self.assertIn("overflow: hidden;", panel_match.group(1))
+        self.assertIn("scrollbar-width: none;", panel_match.group(1))
+        self.assertIn(".petit-dock-panel::-webkit-scrollbar", dock_css)
+        self.assertIn("overflow-y: auto;", panel_on_match.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()
