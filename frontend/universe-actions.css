@@ -505,9 +505,9 @@
   letter-spacing: 0.04em;
   white-space: nowrap;
 }
-.universe-task--high { border-left: 2px solid var(--accent-warm); }
-.universe-task--mid  { border-left: 2px solid var(--warn); }
-.universe-task--low  { border-left: 2px solid rgba(200, 207, 222, 0.2); opacity: 0.65; }
+.universe-task--high { border-left: 2px solid #e55a5a; }
+.universe-task--mid  { border-left: 2px solid #e07b2e; }
+.universe-task--low  { border-left: 2px solid #4ade80; opacity: 0.65; }
 
 /* ====================================================
    Chat Layout
