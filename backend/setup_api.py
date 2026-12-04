@@ -64,11 +64,38 @@ def install(app):
             # (agent_bridge / discord_api). Browsers never send those automatically,
             # so neither the admin cookie nor the same-origin check applies.
             token_auth = path.startswith(TOKEN_AUTH_PREFIXES)
-            if path.startswith("/api/") and not is_public_api and not token_auth:
+            # External agent tokens (#584): a `petit_agent_` Bearer token may
+            # read only the paths its scopes cover. Management of the tokens
+            # themselves stays admin-only, and any non-read method fails
+            # closed. Admin cookie auth below is unchanged for everyone else.
+            agent_record = None
+            agent_scope = None
+            authorization = request.headers.get("authorization", "")
+            if (
+                path.startswith("/api/")
+                and not is_public_api
+                and not token_auth
+                and authorization.startswith("Bearer petit_agent_")
+            ):
+                from . import agent_tokens
+
+                agent_record = agent_tokens.authenticate(authorization.removeprefix("Bearer ").strip())
+                if agent_record is None:
+                    raise HTTPException(401, "エージェントトークンが無効か失効しています。")
+                agent_scope = agent_tokens.required_scope(path)
+                if request.method not in {"GET", "HEAD", "OPTIONS"} or agent_scope is None or not agent_tokens.has_scope(agent_record["scopes"], agent_scope):
+                    agent_tokens.record_audit(agent_record["agent_name"], request.method, path, 403, agent_scope)
+                    raise HTTPException(403, "このトークンでは許可されていない操作です。")
+            if path.startswith("/api/") and not is_public_api and not token_auth and agent_record is None:
                 _admin(request)
-            if path.startswith("/api/") and not token_auth and request.method not in {"GET", "HEAD", "OPTIONS"} and (initialized or path.startswith("/api/setup/")):
+            if path.startswith("/api/") and not token_auth and agent_record is None and request.method not in {"GET", "HEAD", "OPTIONS"} and (initialized or path.startswith("/api/setup/")):
                 _same_origin(request)
             response = await call_next(request)
+            if agent_record is not None:
+                from . import agent_tokens
+
+                agent_tokens.record_audit(agent_record["agent_name"], request.method, path, response.status_code, agent_scope)
+                agent_tokens.touch(agent_record["id"])
         except HTTPException as exc:
             response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
         if path == "/api/setup/google/callback":

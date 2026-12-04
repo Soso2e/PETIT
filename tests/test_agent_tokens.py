@@ -1,0 +1,147 @@
+"""#584: external agent tokens — read-only, scoped, revocable, audited."""
+from unittest.mock import Mock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend import agent_tokens, config, db, setup_api
+from backend import setup_store as settings
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("PETIT_SETTINGS_DIR", str(tmp_path / "settings"))
+    monkeypatch.delenv("PETIT_BOOTSTRAP_TOKEN", raising=False)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "app.db")
+    monkeypatch.setattr("backend.chroma_client.add", Mock())
+    monkeypatch.setattr("backend.chroma_client.sync_structured_data", Mock())
+    setup_api._attempts.clear()
+    settings._sessions.clear()
+    db.init_db()
+    agent_tokens.ensure_schema()
+    settings.set_password("test-password-1234")
+    settings.update({"completed": True})
+
+
+@pytest.fixture
+def client():
+    app = FastAPI()
+    app.include_router(setup_api.router)
+    app.include_router(agent_tokens.router)
+    setup_api.install(app)
+
+    @app.get("/api/notifications/tasks")
+    def tasks():
+        return {"tasks": []}
+
+    @app.get("/api/briefing")
+    def briefing():
+        return {"briefing": {}}
+
+    @app.post("/api/notifications/tasks")
+    def create_task():
+        return {"created": True}
+
+    test_client = TestClient(app, headers={"Origin": "http://testserver"})
+    login = test_client.post("/api/setup/login", json={"password": "test-password-1234"})
+    assert login.status_code == 200
+    return test_client
+
+
+def issue(client, scopes=("tasks:read",), agent_name="muse"):
+    response = client.post("/api/setup/agent-tokens", json={"agent_name": agent_name, "scopes": list(scopes)})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_issue_returns_plaintext_once_and_stores_only_hash(client):
+    created = issue(client)
+    assert created["token"].startswith(agent_tokens.TOKEN_PREFIX)
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (created["id"],)).fetchone()
+    assert row["token_hash"] != created["token"]
+    assert created["token"] not in row["token_hash"]
+    assert created["token"] not in (row["token_prefix"] or "")
+    listed = client.get("/api/setup/agent-tokens").json()["tokens"]
+    assert listed[0]["agent_name"] == "muse" and "token" not in listed[0] and "token_hash" not in listed[0]
+
+
+def test_token_reads_only_its_scope(client):
+    created = issue(client)
+    headers = bearer(created["token"])
+    assert client.get("/api/notifications/tasks", headers=headers).status_code == 200
+    # Another resource is outside the granted scope.
+    assert client.get("/api/briefing", headers=headers).status_code == 403
+    # The token management API itself is admin-only.
+    assert client.get("/api/setup/agent-tokens", headers=headers).status_code in {401, 403}
+
+
+def test_token_cannot_write(client):
+    created = issue(client, scopes= ["*:read"])
+    response = client.post("/api/notifications/tasks", headers=bearer(created["token"]), json={})
+    assert response.status_code == 403
+
+
+def test_write_scope_cannot_be_issued(client):
+    response = client.post("/api/setup/agent-tokens", json={"agent_name": "muse", "scopes": ["tasks:write"]})
+    assert response.status_code == 400
+
+
+def test_missing_and_invalid_tokens_are_401(client):
+    fresh = TestClient(client.app, headers={"Origin": "http://testserver"})
+    assert fresh.get("/api/notifications/tasks").status_code == 401
+    assert fresh.get("/api/notifications/tasks", headers=bearer("petit_agent_nope")).status_code == 401
+    # An invalid agent token fails closed even alongside an admin session.
+    assert client.get("/api/notifications/tasks", headers=bearer("petit_agent_nope")).status_code == 401
+
+
+def test_revoke_then_reissue(client):
+    created = issue(client)
+    headers = bearer(created["token"])
+    assert client.get("/api/notifications/tasks", headers=headers).status_code == 200
+
+    assert client.post(f"/api/setup/agent-tokens/{created['id']}/revoke").status_code == 200
+    assert client.get("/api/notifications/tasks", headers=headers).status_code == 401
+
+    reissued = client.post(f"/api/setup/agent-tokens/{created['id']}/reissue")
+    assert reissued.status_code == 200
+    new_token = reissued.json()["token"]
+    assert new_token != created["token"]
+    assert client.get("/api/notifications/tasks", headers=bearer(new_token)).status_code == 200
+    assert client.get("/api/notifications/tasks", headers=headers).status_code == 401
+
+
+def test_audit_records_agent_requests(client):
+    created = issue(client)
+    headers = bearer(created["token"])
+    client.get("/api/notifications/tasks", headers=headers)
+    client.get("/api/briefing", headers=headers)
+    audit = client.get("/api/setup/agent-tokens/audit", params={"agent_name": "muse"}).json()["audit"]
+    entries = {(entry["method"], entry["path"], entry["status"]) for entry in audit}
+    assert ("GET", "/api/notifications/tasks", 200) in entries
+    assert ("GET", "/api/briefing", 403) in entries
+    assert all(entry["agent_name"] == "muse" for entry in audit)
+
+
+def test_admin_auth_still_required_and_works(client):
+    fresh = TestClient(client.app, headers={"Origin": "http://testserver"})
+    assert fresh.get("/api/setup/agent-tokens").status_code == 401
+    assert fresh.get("/api/notifications/tasks").status_code == 401
+    # Admin session (logged in by the fixture) still reaches protected reads.
+    assert client.get("/api/notifications/tasks").status_code == 200
+
+
+def test_scope_helpers():
+    assert agent_tokens.required_scope("/api/notifications/tasks/12") == "tasks:read"
+    assert agent_tokens.required_scope("/api/coding/jobs") == "coding:read"
+    assert agent_tokens.required_scope("/api/setup/config") is None
+    assert agent_tokens.has_scope(["*:read"], "coding:read")
+    assert agent_tokens.has_scope(["tasks:read"], "tasks:read")
+    assert not agent_tokens.has_scope(["tasks:read"], "coding:read")
+    with pytest.raises(ValueError):
+        agent_tokens.validate_scopes(["tasks:write"])
