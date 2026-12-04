@@ -568,7 +568,7 @@ def test_connection(service: str):
             store.claim(request_id)
             token = brain_priority._active.set({**brain_priority.target(service), "_connection_test": True})
             try:
-                with request_context.bind(request_id=request_id, session_id=thread_id):
+                with request_context.bind(request_id=request_id, session_id=thread_id, is_admin=True):
                     result = brain._run(request_id)
                 return {"ok": result["status"] == "completed", "status": result["status"], "provider": service}
             except Exception as exc:
@@ -608,9 +608,12 @@ def _test_failure(exc):
         "output_limit": "CLIの出力が上限を超えました。",
         "provider_changed": "テスト中にAI設定が変更されました。設定を保存してから再試行してください。",
         "cli_error": "公式CLIがエラーを返しました。公式CLI本体で認証・モデル・利用枠を確認してください。",
+        "workspace_error": "Agent Workspaceの指示ファイル（AGENTS.md等）が変更またはリンクされています。内容を確認してください。",
     }
+    from .agent_workspace import WorkspaceError
     reason = getattr(exc, "reason", None)
-    if isinstance(exc, PermissionError):reason = "permission_denied"
+    if isinstance(exc, WorkspaceError):reason = "workspace_error"
+    elif isinstance(exc, PermissionError):reason = "permission_denied"
     if reason not in messages:reason = "unknown"
     return {"ok": False, "reason": reason, "error": messages.get(reason,
         "接続テストに失敗しました。認証・権限・モデル・依存を確認してください。"), "error_type": type(exc).__name__}
