@@ -339,6 +339,36 @@ def test_rejected_agent_tool_finishes_cancelled_without_execution(client, monkey
     assert _schedule_event_count("却下される予定") == 0
 
 
+def test_validation_failure_does_not_block_the_token(client):
+    """Review fix (#597): a failed call must close its Turn.
+
+    A Turn stranded in 'running' makes store.accept reject every later
+    call on the agent's Thread with 429 (thread_busy), so one bad
+    argument would block the token permanently.
+    """
+    created = issue(client, ["tasks:write"])
+    token = created["token"]
+
+    response = call(client, token, "create_task", {"title": "壊れる引数", "delete_everything": True})
+    assert response.status_code == 400
+    assert task_rows("壊れる引数") == []
+
+    thread_id = f"agent-token-{created['id']}"
+    with db.get_connection() as conn:
+        stuck = conn.execute(
+            "SELECT COUNT(*) FROM turns WHERE thread_id=? AND status IN ('queued','running')",
+            (thread_id,),
+        ).fetchone()[0]
+        failed = conn.execute(
+            "SELECT COUNT(*) FROM turns WHERE thread_id=? AND status='failed'", (thread_id,)
+        ).fetchone()[0]
+    assert stuck == 0 and failed == 1
+
+    response = call(client, token, "create_task", {"title": "復旧後のタスク"})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "completed"
+
+
 def test_setup_and_token_management_stay_admin_only(client):
     created = issue(client, sorted(agent_tokens.WRITE_SCOPES) + ["*:read"])
     headers = bearer(created["token"])

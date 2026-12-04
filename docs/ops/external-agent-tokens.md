@@ -97,6 +97,14 @@ agent-bridge は Turn 束縛の短期トークン前提のため恒常トーク�
 2. `tools.requires_confirmation(tool)` が True なら `store.propose` で**承認待ちにして止める**（202 `awaiting_user_approval`）。承認と消費は既存の確認APIが担い、承認なしに実行されることはない。トークン側から承認・却下を決定する経路は無い。
 3. False なら `brain.execute` で実行する（200 `completed`）。effect receipt と各Toolの同期キュー（Notion同期など）は既存経路そのまま。実行が失敗したら 422 `failed`。
 4. 呼び出しは Turn の messages に残り、Turn は `waiting_approval` / `completed` / `failed` で閉じる。監査（`agent_token_audit`）にもメソッド・パス・スコープ・結果ステータス・Tool名（detail）が残る。
+5. 検証・実行で例外が出た場合も Turn は必ず終端状態（`failed`）へ倒す。Turn が `running` のまま残ると、その Thread への後続呼び出しが 429（thread_busy）で拒否され続け、1回の誤った引数でトークンが恒常的に使えなくなるため。プロセス異常終了時の残存分は起動時リカバリ（`conversation_store.recover`）が受け持つ。
+
+### 承認消費時の束縛（#597 レビュー修正）
+
+エージェント由来 Turn の承認は、通常の会話 Turn と同じ確認API（`conversation_api.decide`）で消費されるが、実行範囲は提案時に束縛される:
+
+- 承認レコード（`turn_approvals`）が保持する **対象Toolと引数そのもの** だけが実行される。承認後に Turn を `brain.run` で継続することはしない（継続するとモデルが管理者権限でスコープ外の追加Toolを呼べてしまうため）。却下された場合は実行せず Turn を `cancelled` で閉じる。
+- エージェントの識別は内部 Thread ID（`agent-token-<token id>`）に束縛されている。承認消費の時点でトークンを再検証し、**失効している、または対象Toolのスコープを失っている場合は、承認済みでも実行しない**（Turn は `failed` で閉じる）。
 
 risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_write` のため通常は即時実行され、`add_schedule` や `create_reminder`、`cancel_coding_task` は `confirm_write` のため承認待ちになる。アダプタ側で独自に緩めたり厳しくしたりはしていない。risk 分類が変われば同じコードのまま振る舞いが追随する。
 

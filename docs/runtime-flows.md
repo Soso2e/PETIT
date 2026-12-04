@@ -379,6 +379,8 @@ flowchart TD
     Propose --> Decide[既存の確認API<br/>conversation_api.decide が承認を一度消費<br/>決定はユーザーだけ]
     Risk -->|no| Exec[brain.execute<br/>effect receipt・Notion同期キュー等]
     Decide -->|承認| Exec
+    Decide -->|却下 / トークン失効・スコープ喪失| Stop[実行せず Turn を終端<br/>承認消費時にトークンとスコープを再検証<br/>承認されたTool・引数だけを実行し Brain 継続はしない]
+    Exec --> Done[Turn を終端状態で閉じる<br/>検証・実行エラー時も failed で閉じる]
 ```
 
 ## Home ファイル Tool と Codex エージェントモード（v0.47.0開発版・#404）

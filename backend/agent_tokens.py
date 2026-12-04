@@ -525,6 +525,28 @@ def _agent_record(request: Request, scope: str) -> dict[str, Any]:
     return record
 
 
+def _close_turn_after_error(request_id: str) -> None:
+    """Best-effort terminal transition for an agent Turn that raised.
+
+    A Turn left in 'queued'/'running' makes ``store.accept`` reject every
+    later call on the agent's Thread with 429 (thread_busy) — a single
+    bad argument would block the token for good. ``_run_tool`` therefore
+    closes the Turn on every error path; startup recovery
+    (``conversation_store.recover``) remains the backstop for crashes.
+    """
+    from . import conversation_store as store
+
+    try:
+        if store.load_turn(request_id)["status"] in ("queued", "running"):
+            store.finish(
+                request_id,
+                {"reply": "", "used_tools": [], "error": "agent_tool_call_failed"},
+                status="failed",
+            )
+    except Exception:
+        pass
+
+
 def _run_tool(
     record: dict[str, Any],
     tool_name: str,
@@ -542,6 +564,11 @@ def _run_tool(
     ``request_id``, ``thread_id`` and ``result``. When the Tool requires
     confirmation the call is proposed and stops — it is never executed
     here; the existing confirmation API consumes the approval.
+
+    Every exit path leaves the Turn in a terminal state: validation and
+    execution errors finish it as ``failed`` instead of stranding it in
+    ``running`` (which would 429-block the token's Thread, see
+    ``_close_turn_after_error``).
     """
     from uuid import uuid4
 
@@ -553,41 +580,62 @@ def _run_tool(
     thread_id = f"agent-token-{record['id']}"
     store.create_thread(thread_id, source="agent_token", title=f"外部エージェント: {agent_name}")
     request_id = "agent-" + uuid4().hex
-    store.accept(
-        thread_id,
-        request_id,
-        {
-            "message": message,
-            "is_admin": True,
-            "source": "agent_token",
-            "agent_name": agent_name,
-        },
-    )
-    store.claim(request_id)
-    with request_context.bind(request_id=request_id, session_id=thread_id, is_admin=True, source="agent_token"):
-        catalog = {item["function"]["name"]: item["function"] for item in brain.schemas()}
-        if tool_name not in catalog:
-            raise ValueError(f"{tool_name} Toolが利用できません。")
-        validated = tools.parse_arguments(
-            tool_name,
-            validate_arguments(catalog[tool_name]["parameters"], json.dumps(arguments, ensure_ascii=False)),
+    try:
+        store.accept(
+            thread_id,
+            request_id,
+            {
+                "message": message,
+                "is_admin": True,
+                "source": "agent_token",
+                "agent_name": agent_name,
+            },
         )
-        call = {
-            "id": "agent-" + uuid4().hex,
-            "type": "function",
-            "function": {"name": tool_name, "arguments": store.encode(validated)},
-        }
-        used = [{"name": tool_name, "arguments": store.encode(validated)}]
-        if tools.requires_confirmation(tool_name):
-            approval_id = store.propose(request_id, call, validated)
-            raw = store.encode(
-                {
+        store.claim(request_id)
+        with request_context.bind(request_id=request_id, session_id=thread_id, is_admin=True, source="agent_token"):
+            catalog = {item["function"]["name"]: item["function"] for item in brain.schemas()}
+            if tool_name not in catalog:
+                raise ValueError(f"{tool_name} Toolが利用できません。")
+            validated = tools.parse_arguments(
+                tool_name,
+                validate_arguments(catalog[tool_name]["parameters"], json.dumps(arguments, ensure_ascii=False)),
+            )
+            call = {
+                "id": "agent-" + uuid4().hex,
+                "type": "function",
+                "function": {"name": tool_name, "arguments": store.encode(validated)},
+            }
+            used = [{"name": tool_name, "arguments": store.encode(validated)}]
+            if tools.requires_confirmation(tool_name):
+                approval_id = store.propose(request_id, call, validated)
+                raw = store.encode(
+                    {
+                        "status": "awaiting_user_approval",
+                        "approval_id": approval_id,
+                        "stop": True,
+                        "message": "ユーザーの承認待ち。承認されるまで実行していない。実行済みと言わないこと。",
+                    }
+                )
+                store.save_messages(
+                    request_id,
+                    [
+                        {"role": "assistant", "content": "", "tool_calls": [call]},
+                        {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, tool_name)},
+                    ],
+                )
+                store.finish(
+                    request_id,
+                    {"reply": approval_reply, "used_tools": used},
+                    status="waiting_approval",
+                )
+                return 202, {
                     "status": "awaiting_user_approval",
                     "approval_id": approval_id,
-                    "stop": True,
-                    "message": "ユーザーの承認待ち。承認されるまで実行していない。実行済みと言わないこと。",
+                    "request_id": request_id,
+                    "thread_id": thread_id,
+                    "result": None,
                 }
-            )
+            raw = brain.execute(request_id, call, validated)
             store.save_messages(
                 request_id,
                 [
@@ -595,45 +643,28 @@ def _run_tool(
                     {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, tool_name)},
                 ],
             )
-            store.finish(
-                request_id,
-                {"reply": approval_reply, "used_tools": used},
-                status="waiting_approval",
-            )
-            return 202, {
-                "status": "awaiting_user_approval",
-                "approval_id": approval_id,
-                "request_id": request_id,
-                "thread_id": thread_id,
-                "result": None,
-            }
-        raw = brain.execute(request_id, call, validated)
-        store.save_messages(
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            value = {"text": str(raw)}
+        failed = brain.failed(raw)
+        if not failed and require_key is not None:
+            failed = not (isinstance(value, dict) and value.get(require_key))
+        store.finish(
             request_id,
-            [
-                {"role": "assistant", "content": "", "tool_calls": [call]},
-                {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, tool_name)},
-            ],
+            {
+                "reply": done_reply if not failed else "",
+                "used_tools": used,
+                **({"error": str(value.get("error") or f"{tool_name}_failed")} if failed else {}),
+            },
+            status="failed" if failed else "completed",
         )
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError):
-        value = {"text": str(raw)}
-    failed = brain.failed(raw)
-    if not failed and require_key is not None:
-        failed = not (isinstance(value, dict) and value.get(require_key))
-    store.finish(
-        request_id,
-        {
-            "reply": done_reply if not failed else "",
-            "used_tools": used,
-            **({"error": str(value.get("error") or f"{tool_name}_failed")} if failed else {}),
-        },
-        status="failed" if failed else "completed",
-    )
-    if failed:
-        return 422, {"status": "failed", "request_id": request_id, "thread_id": thread_id, "result": value}
-    return 200, {"status": "completed", "request_id": request_id, "thread_id": thread_id, "result": value}
+        if failed:
+            return 422, {"status": "failed", "request_id": request_id, "thread_id": thread_id, "result": value}
+        return 200, {"status": "completed", "request_id": request_id, "thread_id": thread_id, "result": value}
+    except Exception:
+        _close_turn_after_error(request_id)
+        raise
 
 
 def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tuple[int, dict[str, Any]]:
