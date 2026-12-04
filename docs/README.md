@@ -141,6 +141,7 @@ iPhone / PWA、Discord、画像、Web Push、接続ステータス
 
 - [integration-removal.md](ops/integration-removal.md) — Sona Core / Linkraft integration removal (v0.34.3, Issue #363)
 - [setup-integrations.md](ops/setup-integrations.md) — 初期セットアップ・接続管理（v0.34.0 / #353）
+- [external-agent-tokens.md](ops/external-agent-tokens.md) — 外部エージェント向けトークン認証（読み取り専用から段階導入、#584）
 
 ### アーカイブ（`archive/`）
 
