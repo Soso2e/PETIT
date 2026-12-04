@@ -241,12 +241,47 @@ def test_codex_resolves_standard_launcher_without_path(tmp_path, monkeypatch):
     assert codex.status()["installed"] and priority.target("codex")["configured"]
 
 
+@pytest.mark.skipif(codex.os.name != "nt", reason="Windows desktop launcher location")
+def test_codex_resolves_programs_launcher_without_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("PETIT_CODEX_EXECUTABLE", raising=False)
+    monkeypatch.setattr(codex.shutil, "which", lambda _: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    launcher = tmp_path / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"
+    launcher.parent.mkdir(parents=True);launcher.write_bytes(b"synthetic")
+    assert codex.executable() == str(launcher)
+    assert codex.status()["installed"] and priority.target("codex")["configured"]
+
+
 def test_explicit_codex_path_is_not_silently_replaced(tmp_path, monkeypatch):
     launcher = tmp_path / "codex.exe";launcher.write_bytes(b"synthetic")
     monkeypatch.setenv("PETIT_CODEX_EXECUTABLE", str(launcher))
     assert codex.executable() == str(launcher)
     monkeypatch.setenv("PETIT_CODEX_EXECUTABLE", str(tmp_path / "missing.exe"))
     assert codex.executable() is None
+    diag = codex.diagnose()
+    assert not diag["installed"] and "PETIT_CODEX_EXECUTABLE" in diag["error"]
+
+
+def test_codex_auth_endpoints_return_400_with_reason_when_cli_missing(client, tmp_path, monkeypatch):
+    admin(client)
+    monkeypatch.setenv("PETIT_CODEX_EXECUTABLE", str(tmp_path / "missing.exe"))
+    connect_res = client.post("/api/setup/services/codex/connect")
+    assert connect_res.status_code == 400 and "PETIT_CODEX_EXECUTABLE" in connect_res.json()["detail"]
+    confirm_res = client.post("/api/setup/services/codex/confirm")
+    assert confirm_res.status_code == 400 and "PETIT_CODEX_EXECUTABLE" in confirm_res.json()["detail"]
+
+
+def test_codex_rpc_creates_configured_home_directory(tmp_path, monkeypatch):
+    launcher = tmp_path / "codex.exe";launcher.write_bytes(b"synthetic")
+    home = tmp_path / "new-codex-home"
+    monkeypatch.setenv("PETIT_CODEX_EXECUTABLE", str(launcher))
+    monkeypatch.setenv("PETIT_CODEX_HOME", str(home))
+    def fail_popen(*args, **kwargs):
+        raise OSError("synthetic popen stop")
+    monkeypatch.setattr(codex.subprocess, "Popen", fail_popen)
+    with pytest.raises(OSError, match="synthetic popen stop"):
+        codex.RPC(workspace=tmp_path)
+    assert home.is_dir()
 
 
 def test_codex_environment_preserves_windows_runtime_vars_and_excludes_secrets(monkeypatch):
