@@ -87,18 +87,30 @@
     return hash >>> 0;
   };
 
-  const colorFor = (key, type = "parent", priority = "mid") => {
+  const DUE_PLANET_COLORS = {
+    overdue: 0xef4444, // Red
+    "near-3": 0xf97316, // Orange
+    "near-7": 0xfacc15, // Yellow
+    far: 0x22c55e,     // Green
+    none: 0x3b82f6,    // Blue (no due date)
+  };
+
+  const PARENT_RADIUS_BY_PRIORITY = {
+    high: 1.6,
+    mid: 1.32,
+    low: 1.08,
+  };
+
+  const parentRadiusFor = (priority = "mid") =>
+    PARENT_RADIUS_BY_PRIORITY[priority] ?? PARENT_RADIUS_BY_PRIORITY.mid;
+
+  const colorFor = (key, type = "parent", dueState = "") => {
     if (type === "core") {
       const hue = (hashString(key) % 360) / 360;
       return new THREE.Color().setHSL(hue, 0.62, 0.62);
     }
-    // Priority-based hue: high=red(0°), mid=orange(40°), low=green(135°)
-    const baseHue = priority === "high" ? 0 : priority === "low" ? 0.375 : 0.111;
-    const variation = ((hashString(key) % 20) - 10) / 360;
-    const hue = ((baseHue + variation) + 1) % 1;
-    const saturation = type === "child" ? 0.70 : 0.78;
-    const lightness = type === "child" ? 0.62 : 0.52;
-    return new THREE.Color().setHSL(hue, saturation, lightness);
+    const hex = DUE_PLANET_COLORS[dueState] ?? DUE_PLANET_COLORS.none;
+    return new THREE.Color(hex);
   };
 
   const showStatus = (message) => {
@@ -186,11 +198,11 @@
       requestRender();
     });
 
-    state.scene.add(new THREE.HemisphereLight(0x9db5ff, 0x07091a, 1.15));
-    const coreLight = new THREE.PointLight(0x9fb6ff, 120, 72, 1.7);
+    state.scene.add(new THREE.HemisphereLight(0xf0f4ff, 0x101424, 1.15));
+    const coreLight = new THREE.PointLight(0xffffff, 110, 72, 1.7);
     coreLight.position.set(0, 0, 0);
     state.scene.add(coreLight);
-    const rimLight = new THREE.DirectionalLight(0xbdd4ff, 2.1);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 2.0);
     rimLight.position.set(-12, 18, 20);
     state.scene.add(rimLight);
 
@@ -912,9 +924,9 @@
   };
 
   const createPlanet = (entry, radius, type) => {
-    const color = colorFor(entry.taskId || entry.title, type, entry.priority || "mid");
+    const color = colorFor(entry.taskId || entry.title, type, entry.dueState || "");
     const geometry = new THREE.SphereGeometry(radius, type === "child" ? 24 : 36, type === "child" ? 16 : 24);
-    const emissive = color.clone().multiplyScalar(type === "core" ? 0.5 : 0.28);
+    const emissive = color.clone().multiplyScalar(type === "core" ? 0.5 : 0.38);
     const material = new THREE.MeshStandardMaterial({
       color,
       emissive,
@@ -980,7 +992,6 @@
     element.title = entry.title;
     element.style.setProperty("--label-accent", `#${entry.color.getHexString()}`);
     if (entry.taskId) element.dataset.taskId = entry.taskId;
-    if (entry.dueState) element.dataset.dueState = entry.dueState;
     element.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -1060,7 +1071,7 @@
       state.sceneRoot.add(group);
       state.sceneRoot.add(createConnection(new THREE.Vector3(0, 0, 0), position));
 
-      const parentMesh = createPlanet(model, 1.6, "parent");
+      const parentMesh = createPlanet(model, parentRadiusFor(model.priority), "parent");
       group.add(parentMesh);
       createLabel(model, parentMesh, "parent");
 

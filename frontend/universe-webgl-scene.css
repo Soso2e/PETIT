@@ -101,12 +101,6 @@
   transform: translate3d(-50%, calc(-50% + 27px), 0);
 }
 
-/* Deadline-based label text colors */
-.univ-webgl-label[data-due-state="overdue"] { color: #f87171; }
-.univ-webgl-label[data-due-state="near-3"]  { color: #fb923c; }
-.univ-webgl-label[data-due-state="near-7"]  { color: #fbbf24; }
-.univ-webgl-label[data-due-state="far"]     { color: #4ade80; }
-
 .univ-webgl-status {
   position: absolute;
   left: 50%;
