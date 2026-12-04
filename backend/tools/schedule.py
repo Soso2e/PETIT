@@ -5,11 +5,9 @@ Apple Calendar) can populate calendar_events_cache later.
 """
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from .. import calendar_providers, calendar_sync, db
+from .. import calendar_providers, calendar_sync, db, time_context
 from .registry import tool
 
 
@@ -90,10 +88,16 @@ def get_schedule(date: str | None = None, query: str | None = None, scope: str =
         filters.append("(" + " OR ".join(matches) + ")")
     if filters:
         sql += " WHERE " + " AND ".join(filters)
-    if terms and not date:
-        # Keep future meetings visible even when years of historical events exist.
-        sql += " ORDER BY CASE WHEN substr(e.start_time, 1, 10) >= ? THEN 0 ELSE 1 END, e.start_time ASC"
-        params.append(datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat())
+    if not date:
+        # Keep today/future events first (ascending) and recent past events next (descending),
+        # so tool result compaction (e.g. 25-item slice) never hides upcoming schedules behind years of history.
+        today = time_context.current_date().isoformat()
+        sql += (
+            " ORDER BY CASE WHEN substr(e.start_time, 1, 10) >= ? THEN 0 ELSE 1 END, "
+            "CASE WHEN substr(e.start_time, 1, 10) >= ? THEN e.start_time END ASC, "
+            "e.start_time DESC"
+        )
+        params.extend([today, today])
     else:
         sql += " ORDER BY e.start_time ASC"
     with db.get_connection() as conn:
