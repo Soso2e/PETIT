@@ -122,7 +122,7 @@ flowchart TD
 
 - 秘密値は環境変数、または Git 管理外の暗号化設定に置く。Web API や HTML には返さない。
 - 管理者ログインは1つ（scrypt + HttpOnly cookie + Origin 検査）。非管理者は Tool を使わない通常会話モードになる。
-- 外部エージェント向けトークン認証（#584・#590）: エージェントごとに発行する Bearer トークン（SQLite にハッシュのみ保存、失効・再発行・監査あり）。読み取りはスコープで許可された GET のみ、書き込みは `tasks:write` での `create_task` のみを既存Tool実行系（承認・effect receipt）経由で開放し、管理者認証は置き換えない。詳細は [ops/external-agent-tokens.md](ops/external-agent-tokens.md)。
+- 外部エージェント向けトークン認証（#584・#590・#597）: エージェントごとに発行する Bearer トークン（SQLite にハッシュのみ保存、失効・再発行・監査あり）。読み取りはスコープで許可された GET のみ、書き込みはホワイトリスト化した書き込みTool全部をスコープ付きで既存Tool実行系（承認・effect receipt）経由で開放し、Toolの無い書き込み（会話・ジョブ取消）だけをスコープ付きRESTで補う。`*:write` は発行できず、全部入りトークンは全スコープの明示列挙で発行する。管理者認証は置き換えない。詳細は [ops/external-agent-tokens.md](ops/external-agent-tokens.md)。
 - **アカウントという概念はまだない。** 設定はホストごと。
 
 ---

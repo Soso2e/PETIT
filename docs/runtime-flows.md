@@ -363,21 +363,24 @@ flowchart TD
     Risk -->|no| Exec[brain.execute<br/>書き込みは effect receipt]
 ```
 
-## 外部エージェントトークンからのタスク作成（#590）
+## 外部エージェントトークンからのTool呼び出し（#590・#597）
 
-恒常トークン（`petit_agent_...`）を持つ外部エージェントは、agent-bridge の Turn 束縛トークンの代わりに専用アダプタが発行する内部 Turn 経由で、同じ Tool 実行境界へ合流する。開放範囲は `create_task` のみ。
+恒常トークン（`petit_agent_...`）を持つ外部エージェントは、agent-bridge の Turn 束縛トークンの代わりに専用アダプタが発行する内部 Turn 経由で、同じ Tool 実行境界へ合流する。開放範囲はホワイトリスト（`TOOL_SCOPES`）にある書き込みTool全部と、タスク作成専用の互換エンドポイント。Tool の無い書き込み（会話・ジョブ取消）だけはスコープ付きRESTで開放し、会話Turnは非管理者モード（Tool不使用）で処理する。
 
 ```mermaid
 flowchart TD
-    Agent[外部エージェント<br/>Bearer petit_agent_...] --> MW[setup_api ミドルウェア<br/>ハッシュ照合・tasks:write 検証・監査]
+    Agent[外部エージェント<br/>Bearer petit_agent_...] --> MW[setup_api ミドルウェア<br/>ハッシュ照合・スコープ検証・監査]
     MW -->|スコープ不足・対応なし| Deny[401 / 403<br/>監査に記録]
-    MW -->|tasks:write| Adapter[agent_tokens.request_create_task<br/>内部 Thread/Turn を発行]
+    MW -->|Tool呼び出し| Adapter[agent_tokens のアダプタ<br/>内部 Thread/Turn を発行]
+    MW -->|会話・ジョブ取消 REST| Rest[既存ハンドラ<br/>会話Turnは is_admin=false で Tool不使用]
     Adapter --> Validate[brain.schemas の公開 catalog<br/>JSON Schema 検証]
-    Validate --> Risk{requires_confirmation?<br/>create_task は現行 low_risk_write}
+    Validate --> Risk{requires_confirmation?<br/>例: create_task は low_risk_write<br/>add_schedule は confirm_write}
     Risk -->|yes| Propose[store.propose<br/>202 awaiting_user_approval・実行しない]
-    Propose --> Decide[既存の確認API<br/>conversation_api.decide が承認を一度消費]
-    Risk -->|no| Exec[brain.execute<br/>effect receipt・Notion同期キュー]
+    Propose --> Decide[既存の確認API<br/>conversation_api.decide が承認を一度消費<br/>決定はユーザーだけ]
+    Risk -->|no| Exec[brain.execute<br/>effect receipt・Notion同期キュー等]
     Decide -->|承認| Exec
+    Decide -->|却下 / トークン失効・スコープ喪失| Stop[実行せず Turn を終端<br/>承認消費時にトークンとスコープを再検証<br/>承認されたTool・引数だけを実行し Brain 継続はしない]
+    Exec --> Done[Turn を終端状態で閉じる<br/>検証・実行エラー時も failed で閉じる]
 ```
 
 ## Home ファイル Tool と Codex エージェントモード（v0.47.0開発版・#404）

@@ -312,7 +312,10 @@ def detail(job_id: int) -> dict:
         raise HTTPException(404, str(exc)) from None
 
 
-@router.post("/{job_id}/cancel", dependencies=[Depends(setup_api._same_origin)])
+# Cancellation is the one agent-task write with no Tool counterpart, so it
+# is also open to a jobs:write agent token (#597). Submission stays
+# admin/same-origin only; agents start jobs via delegate_background_research.
+@router.post("/{job_id}/cancel", dependencies=[Depends(setup_api._same_origin_or_agent_token)])
 def cancel_task(job_id: int) -> dict:
     try:
         return cancel(job_id)

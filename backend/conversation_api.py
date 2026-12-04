@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import brain, conversation_store as store, db, lmstudio_client, request_context, turn_stream
+from . import agent_tokens, brain, conversation_store as store, db, lmstudio_client, request_context, turn_stream
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -259,6 +259,59 @@ def cancel_turn(request_id: str) -> dict:
     return store.result(request_id)
 
 
+def _decide_agent_turn(request_id: str, row: dict, item: dict, call: dict, arguments: dict,
+                       approved: bool, token_id: int) -> dict:
+    """Consume an approval for an external-agent Turn (#597 review fix).
+
+    An agent Turn holds exactly one proposed Tool call. Only that Tool,
+    with the arguments recorded at proposal time, may run — the Turn is
+    never continued with ``brain.run``, which would let the model call
+    further Tools with admin rights beyond the agent's scopes. The
+    originating token is re-verified first: a token revoked (or stripped
+    of the Tool's scope) after proposing blocks execution entirely.
+    """
+    used_tools = json.loads(row["result_json"]).get("used_tools", [])
+    if not approved:
+        return store.finish(
+            request_id,
+            {"reply": "", "used_tools": used_tools,
+             "error": "ユーザーが承認しなかったため実行しませんでした。"},
+            status="cancelled",
+        )
+    blocked = agent_tokens.approval_block_reason(token_id, item["tool"])
+    if blocked is not None:
+        return store.finish(
+            request_id,
+            {"reply": "", "used_tools": used_tools, "error": blocked},
+            status="failed",
+        )
+    raw = brain.execute(request_id, call, arguments)
+    messages = json.loads(row["messages_json"] or "[]")
+    for message in messages:
+        if message.get("role") == "tool" and message.get("tool_call_id") == item["call_id"]:
+            message["content"] = brain.compact(raw, item["tool"])
+    store.save_messages(request_id, messages)
+    if store.approvals(request_id):
+        with db.get_connection() as connection:
+            connection.execute("UPDATE turns SET status='waiting_approval' WHERE request_id=?", (request_id,))
+        return store.result(request_id)
+    failed = brain.failed(raw)
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        value = {}
+    error = str(value.get("error") or f"{item['tool']}_failed") if isinstance(value, dict) else f"{item['tool']}_failed"
+    return store.finish(
+        request_id,
+        {
+            "reply": "" if failed else f"承認され、外部エージェントの{item['tool']}を実行しました。",
+            "used_tools": used_tools,
+            **({"error": error} if failed else {}),
+        },
+        status="failed" if failed else "completed",
+    )
+
+
 def decide(approval_id: str, approved: bool) -> dict | None:
     item = store.approval(approval_id)
     if item is None:
@@ -294,6 +347,12 @@ def decide(approval_id: str, approved: bool) -> dict | None:
             source=source,
         ):
             messages = json.loads(row["messages_json"] or "[]")
+            token_id = agent_tokens.thread_token_id(row["thread_id"])
+            if token_id is not None:
+                # External-agent Turn: run only the approved Tool, under
+                # the token's re-verified scopes, and finish — never
+                # continue the Turn with brain.run (admin Tool access).
+                return _decide_agent_turn(request_id, row, item, call, arguments, approved, token_id)
             raw = brain.execute(request_id, call, arguments) if approved else store.encode({"status": "cancelled_by_user"})
             # Replace only the matching pending result; retain every other call.
             for message in messages:
