@@ -486,12 +486,43 @@ def approve(job_id):
     return get(job_id)
 
 
+class JobConflictError(Exception):
+    """Raised when a job can no longer be edited in its current state."""
+
+
 def cancel(job_id):
     get(job_id)
     with db.write_transaction() as connection:
         connection.execute("UPDATE coding_jobs SET cancel_requested=1,status=CASE WHEN status IN ('proposed','queued','waiting_approval') THEN 'cancelled' ELSE status END,updated_at=? WHERE id=?", (db.now_iso(), job_id))
         connection.execute("UPDATE coding_pc_actions SET status='rejected' WHERE job_id=? AND status='proposed'", (job_id,))
     return {"job_id": job_id, "cancel_requested": True}
+
+
+def update_goal(job_id: str, goal: str) -> dict:
+    """Update the goal of a queued coding job before execution starts."""
+    cleaned = str(goal or "").strip()
+    if not cleaned or len(cleaned) > 8000:
+        raise ValueError("開発目的を1〜8000文字で指定してください。")
+    ensure_schema()
+    now = db.now_iso()
+    with _lock, db.write_transaction() as connection:
+        cursor = connection.execute(
+            "UPDATE coding_jobs SET goal=?, updated_at=? WHERE id=? AND status='queued' AND cancel_requested=0",
+            (cleaned, now, job_id),
+        )
+        if cursor.rowcount == 0:
+            row = connection.execute(
+                "SELECT status, cancel_requested FROM coding_jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+            if not row:
+                raise ValueError("開発タスクが見つかりません。")
+            if row["cancel_requested"] or row["status"] == "cancelled":
+                raise JobConflictError("取消済みのジョブは編集できません。")
+            if row["status"] == "running":
+                raise JobConflictError("すでに実行が始まっているため編集できません。")
+            raise JobConflictError("順番待ちのジョブだけ編集できます。")
+    return get(job_id)
 
 
 def wait_for_job(job_id: str, *, timeout: float = 540.0, poll_interval: float = 0.5, should_cancel=None) -> dict:
