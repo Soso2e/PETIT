@@ -87,10 +87,17 @@
     return hash >>> 0;
   };
 
-  const colorFor = (key, type = "parent") => {
-    const hue = (hashString(key) % 360) / 360;
-    const saturation = type === "child" ? 0.52 : 0.62;
-    const lightness = type === "core" ? 0.62 : (type === "child" ? 0.63 : 0.52);
+  const colorFor = (key, type = "parent", priority = "mid") => {
+    if (type === "core") {
+      const hue = (hashString(key) % 360) / 360;
+      return new THREE.Color().setHSL(hue, 0.62, 0.62);
+    }
+    // Priority-based hue: high=red(0°), mid=orange(25°), low=green(135°)
+    const baseHue = priority === "high" ? 0 : priority === "low" ? 0.375 : 0.069;
+    const variation = ((hashString(key) % 30) - 15) / 360;
+    const hue = ((baseHue + variation) + 1) % 1;
+    const saturation = type === "child" ? 0.68 : 0.72;
+    const lightness = type === "child" ? 0.62 : 0.52;
     return new THREE.Color().setHSL(hue, saturation, lightness);
   };
 
@@ -860,6 +867,8 @@
         type: "child",
         taskId: text(node.dataset.taskId),
         title: text(node.querySelector(".universe-task__title")?.textContent, `Child ${childIndex + 1}`),
+        priority: text(node.dataset.priority, "mid"),
+        dueState: text(node.dataset.dueState, ""),
         domNode: node,
         index: childIndex,
       }));
@@ -868,6 +877,8 @@
         taskId,
         title,
         project,
+        priority: text(planet?.dataset.priority, "mid"),
+        dueState: text(planet?.dataset.dueState, ""),
         domNode: planet,
         system,
         index,
@@ -901,7 +912,7 @@
   };
 
   const createPlanet = (entry, radius, type) => {
-    const color = colorFor(entry.taskId || entry.title, type);
+    const color = colorFor(entry.taskId || entry.title, type, entry.priority || "mid");
     const geometry = new THREE.SphereGeometry(radius, type === "child" ? 24 : 36, type === "child" ? 16 : 24);
     const emissive = color.clone().multiplyScalar(type === "core" ? 0.5 : 0.28);
     const material = new THREE.MeshStandardMaterial({
@@ -969,6 +980,7 @@
     element.title = entry.title;
     element.style.setProperty("--label-accent", `#${entry.color.getHexString()}`);
     if (entry.taskId) element.dataset.taskId = entry.taskId;
+    if (entry.dueState) element.dataset.dueState = entry.dueState;
     element.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();

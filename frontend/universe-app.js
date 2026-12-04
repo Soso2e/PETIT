@@ -76,6 +76,17 @@
   const isLow = (task) => priorityOf(task) === "low";
   const isMid = (task) => ["mid", "medium"].includes(priorityOf(task));
   const isRootTask = (task) => task?.hierarchy_role === "root" || !task?.parent_task_id;
+
+  const dueStateOf = (task) => {
+    const due = String(task?.due_date || "").slice(0, 10);
+    if (!due) return "";
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+    const gap = (Date.parse(`${due}T00:00:00+09:00`) - Date.parse(`${today}T00:00:00+09:00`)) / 86400000;
+    if (gap < 0) return "overdue";
+    if (gap <= 3) return "near-3";
+    if (gap <= 7) return "near-7";
+    return "far";
+  };
   const taskKey = (task, index = 0) => String(task.id || task.external_id || task.url || `task-${index}`);
   const taskProject = (task) => String(task.project_title || task.project_name || "未分類").trim() || "未分類";
   const taskNumericId = (task) => /^\d+$/.test(String(task.id || "")) ? Number(task.id) : null;
@@ -924,6 +935,9 @@
       key === state.selectedTaskId ? "is-selected" : "",
     ].filter(Boolean).join(" ");
     button.dataset.taskId = key;
+    button.dataset.priority = isHigh(task) ? "high" : (isLow(task) ? "low" : "mid");
+    const satelliteDueState = dueStateOf(task);
+    if (satelliteDueState) button.dataset.dueState = satelliteDueState;
     const selected = state.overviewSelectionId === key;
     button.classList.toggle("is-selected", selected);
     button.setAttribute("aria-pressed", String(selected));
@@ -981,8 +995,12 @@
 
       const header = document.createElement("button");
       header.type = "button";
-      header.className = "univ-task-planet";
+      const planetPriority = rootTask ? (isHigh(rootTask) ? "high" : isLow(rootTask) ? "low" : "mid") : "mid";
+      header.className = `univ-task-planet univ-task-planet--${planetPriority}`;
       if (rootKey) header.dataset.taskId = rootKey;
+      header.dataset.priority = planetPriority;
+      const planetDueState = rootTask ? dueStateOf(rootTask) : "";
+      if (planetDueState) header.dataset.dueState = planetDueState;
 
       const rootSelected = Boolean(rootKey && state.overviewSelectionId === rootKey);
       header.classList.toggle("is-selected", rootSelected);
