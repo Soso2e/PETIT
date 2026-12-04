@@ -87,14 +87,34 @@
     return hash >>> 0;
   };
 
-  const colorFor = (key, type = "parent", priority = "mid") => {
+  const DUE_BASE_HUE = {
+    overdue: 0,         // Red (0 deg)
+    "near-3": 26 / 360, // Orange (26 deg)
+    "near-7": 50 / 360, // Yellow (50 deg)
+    far: 135 / 360,     // Green (135 deg)
+  };
+
+  const PARENT_RADIUS_BY_PRIORITY = {
+    high: 1.6,
+    mid: 1.32,
+    low: 1.08,
+  };
+
+  const parentRadiusFor = (priority = "mid") =>
+    PARENT_RADIUS_BY_PRIORITY[priority] ?? PARENT_RADIUS_BY_PRIORITY.mid;
+
+  const colorFor = (key, type = "parent", dueState = "") => {
     if (type === "core") {
       const hue = (hashString(key) % 360) / 360;
       return new THREE.Color().setHSL(hue, 0.62, 0.62);
     }
-    // Priority-based hue: high=red(0°), mid=orange(40°), low=green(135°)
-    const baseHue = priority === "high" ? 0 : priority === "low" ? 0.375 : 0.111;
-    const variation = ((hashString(key) % 20) - 10) / 360;
+    const baseHue = DUE_BASE_HUE[dueState];
+    if (baseHue === undefined) {
+      const variation = ((hashString(key) % 24) - 12) / 360;
+      const hue = (((215 / 360) + variation) + 1) % 1;
+      return new THREE.Color().setHSL(hue, type === "child" ? 0.48 : 0.52, type === "child" ? 0.60 : 0.54);
+    }
+    const variation = ((hashString(key) % 16) - 8) / 360;
     const hue = ((baseHue + variation) + 1) % 1;
     const saturation = type === "child" ? 0.70 : 0.78;
     const lightness = type === "child" ? 0.62 : 0.52;
@@ -912,7 +932,7 @@
   };
 
   const createPlanet = (entry, radius, type) => {
-    const color = colorFor(entry.taskId || entry.title, type, entry.priority || "mid");
+    const color = colorFor(entry.taskId || entry.title, type, entry.dueState || "");
     const geometry = new THREE.SphereGeometry(radius, type === "child" ? 24 : 36, type === "child" ? 16 : 24);
     const emissive = color.clone().multiplyScalar(type === "core" ? 0.5 : 0.28);
     const material = new THREE.MeshStandardMaterial({
@@ -980,7 +1000,6 @@
     element.title = entry.title;
     element.style.setProperty("--label-accent", `#${entry.color.getHexString()}`);
     if (entry.taskId) element.dataset.taskId = entry.taskId;
-    if (entry.dueState) element.dataset.dueState = entry.dueState;
     element.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -1060,7 +1079,7 @@
       state.sceneRoot.add(group);
       state.sceneRoot.add(createConnection(new THREE.Vector3(0, 0, 0), position));
 
-      const parentMesh = createPlanet(model, 1.6, "parent");
+      const parentMesh = createPlanet(model, parentRadiusFor(model.priority), "parent");
       group.add(parentMesh);
       createLabel(model, parentMesh, "parent");
 

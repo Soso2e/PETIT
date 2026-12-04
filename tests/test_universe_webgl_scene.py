@@ -223,6 +223,29 @@ class UniverseWebglSceneTests(unittest.TestCase):
         self.assertIn('window.addEventListener("pointercancel", onPointerEnd);', scene_source)
         self.assertIn('if (document.body.classList.contains("petit-univ-webgl-ready")', space_source)
 
+    def test_planet_color_uses_due_state_and_parent_size_uses_priority(self) -> None:
+        """惑星色が期限状態(dueState)で決まり、親惑星サイズが優先度別、ラベル文字色指定が削除されていることを検証する。"""
+        scene_source = (FRONTEND / "universe-webgl-scene.js").read_text(encoding="utf-8")
+        scene_css = (FRONTEND / "universe-webgl-scene.css").read_text(encoding="utf-8")
+        space_css = (FRONTEND / "univ-space.css").read_text(encoding="utf-8")
+
+        self.assertIn("DUE_BASE_HUE", scene_source)
+        for key in ("overdue:", '"near-3":', '"near-7":', "far:"):
+            self.assertIn(key, scene_source)
+        self.assertIn('colorFor(entry.taskId || entry.title, type, entry.dueState || "")', scene_source)
+
+        self.assertIn("PARENT_RADIUS_BY_PRIORITY", scene_source)
+        self.assertIn("high: 1.6", scene_source)
+        self.assertIn("mid: 1.32", scene_source)
+        self.assertIn("low: 1.08", scene_source)
+        self.assertIn('createPlanet(model, parentRadiusFor(model.priority), "parent")', scene_source)
+        self.assertIn('createPlanet(child, 0.62, "child")', scene_source)
+
+        self.assertNotIn("element.dataset.dueState", scene_source)
+        self.assertNotIn('.univ-webgl-label[data-due-state=', scene_css)
+        self.assertNotIn('.constellation-card__heading strong { color:', space_css)
+        self.assertNotIn('.universe-task__title { color:', space_css)
+
 
 if __name__ == "__main__":
     unittest.main()
