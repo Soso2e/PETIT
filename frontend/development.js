@@ -308,15 +308,80 @@
     void window.PetitIslandStatus?.refresh?.();
   }
 
+  function createGoalEditor(job, { onSaved, onCancel }) {
+    const form = document.createElement("form");
+    form.className = "development-goal-editor";
+    const textarea = document.createElement("textarea");
+    textarea.className = "development-goal-editor-input";
+    textarea.rows = 3;
+    textarea.maxLength = 8000;
+    textarea.value = job.goal || "";
+    textarea.setAttribute("aria-label", "順番待ちの依頼テキストを編集");
+    const controls = document.createElement("div");
+    controls.className = "development-goal-editor-actions";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "development-primary";
+    saveBtn.textContent = "保存";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "キャンセル";
+    const status = document.createElement("p");
+    status.className = "development-goal-editor-status";
+    status.setAttribute("role", "status");
+    controls.append(saveBtn, cancelBtn);
+    form.append(textarea, controls, status);
+
+    const submitEdit = async () => {
+      const nextGoal = textarea.value.trim();
+      if (!nextGoal) {
+        status.textContent = "依頼内容を入力してください。";
+        textarea.focus();
+        return;
+      }
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      textarea.disabled = true;
+      status.textContent = "保存中…";
+      try {
+        await api("/jobs/" + encodeURIComponent(job.id), "PATCH", { goal: nextGoal });
+        await onSaved();
+      } catch (error) {
+        status.textContent = error.message || "更新に失敗しました。";
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+        textarea.disabled = false;
+        textarea.focus();
+      }
+    };
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void submitEdit();
+    });
+    textarea.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        void submitEdit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        onCancel();
+      }
+    });
+    cancelBtn.addEventListener("click", () => onCancel());
+    return { form, textarea };
+  }
+
   function card(box, job, refresh, compact = false, external = false) {
     box.replaceChildren();
+    delete box.dataset.editingGoal;
     box.dataset.job = job.id;
     box.className = "coding-job";
     const route = "/jobs/" + encodeURIComponent(job.id);
     const info = append(box, "p", states[job.status] || job.status);
     info.className = "job-status";
     if (compact || !box.closest(".development-thread-turn")) watchProgress(info, job, refresh);
-    append(box, "h3", job.goal);
+    const goalEl = append(box, "h3", job.goal);
     const selection = job.selection;
     append(box, "p", [job.repository || "PC全体", selection?.label || job.provider, job.model,
       selection?.effort, selection ? quotaText(selection.quota) : ""].filter(Boolean).join(" / "));
@@ -342,6 +407,29 @@
       decide("/approve", "この内容で開発を依頼する");
       decide("/cancel", "キャンセル");
     } else if (active.has(job.status) || job.status === "waiting_approval") {
+      if (job.status === "queued" && !job.cancel_requested && !compact && !external) {
+        const editBtn = append(actions, "button", "依頼を編集");
+        editBtn.type = "button";
+        editBtn.addEventListener("click", () => {
+          if (box.dataset.editingGoal === "true") return;
+          box.dataset.editingGoal = "true";
+          editBtn.disabled = true;
+          const { form, textarea } = createGoalEditor(job, {
+            onSaved: async () => {
+              delete box.dataset.editingGoal;
+              await refresh();
+            },
+            onCancel: () => {
+              delete box.dataset.editingGoal;
+              form.replaceWith(goalEl);
+              editBtn.disabled = false;
+            },
+          });
+          goalEl.replaceWith(form);
+          textarea.focus();
+          textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        });
+      }
       decide("/cancel", job.cancel_requested ? "取消要求済み" : "ジョブを止める").disabled = Boolean(job.cancel_requested);
     }
     if (job.status === "ready_for_review" && !compact && !external) {
@@ -1129,16 +1217,50 @@
     checks_failed: "前回の変更で静的チェックが失敗しました。原因を確認して修正してください。",
   };
 
+  function turnJobSignature(job) {
+    return JSON.stringify([
+      job.status, job.goal || "", Boolean(job.cancel_requested), job.summary || "", job.error || "", job.updated_at || "",
+      (job.actions || []).map((a) => a.status),
+    ]);
+  }
+
   function buildTurnElement(job, latest = false) {
     const entry = document.createElement("article");
     entry.className = "development-thread-turn";
     entry.dataset.jobId = job.id;
     entry.dataset.jobStatus = job.status;
-    entry.dataset.jobSig = JSON.stringify([
-      job.status, job.summary || "", job.error || "", job.updated_at || "",
-      (job.actions || []).map((a) => a.status),
-    ]);
-    append(entry, "p", job.goal).className = "development-thread-user";
+    entry.dataset.jobSig = turnJobSignature(job);
+    const userEl = append(entry, "p", job.goal);
+    userEl.className = "development-thread-user";
+    const refreshThread = () => {
+      if (currentView === "thread" && currentThread) return openThread(currentThread.thread_id);
+    };
+    if (job.status === "queued" && !job.cancel_requested) {
+      const userActions = append(entry, "div", "");
+      userActions.className = "development-thread-user-actions";
+      const editBtn = append(userActions, "button", "依頼を編集");
+      editBtn.type = "button";
+      editBtn.className = "development-thread-edit-btn";
+      editBtn.addEventListener("click", () => {
+        if (entry.dataset.editingGoal === "true") return;
+        entry.dataset.editingGoal = "true";
+        userActions.hidden = true;
+        const { form, textarea } = createGoalEditor(job, {
+          onSaved: async () => {
+            delete entry.dataset.editingGoal;
+            await refreshThread();
+          },
+          onCancel: () => {
+            delete entry.dataset.editingGoal;
+            form.replaceWith(userEl);
+            userActions.hidden = false;
+          },
+        });
+        userEl.replaceWith(form);
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
+    }
     const reply = append(entry, "div", "");
     reply.className = "development-thread-reply";
     const metaRow = append(reply, "div", "");
@@ -1151,9 +1273,6 @@
     const message = append(streamHost, "div", "");
     message.className = "message-body development-thread-body";
     const trace = createTrace(append(reply, "div", ""));
-    const refreshThread = () => {
-      if (currentView === "thread" && currentThread) return openThread(currentThread.thread_id);
-    };
     if (active.has(job.status)) {
       watchProgress(message, job, refreshThread, { replyBox: streamHost, trace, streamReply: true, onStatus });
     } else {
@@ -1256,10 +1375,10 @@
     if (sameOrder) {
       for (const job of items) {
         const currentEl = existingById.get(job.id);
-        const nextSig = JSON.stringify([
-          job.status, job.summary || "", job.error || "", job.updated_at || "",
-          (job.actions || []).map((a) => a.status),
-        ]);
+        if (currentEl?.dataset.editingGoal === "true") {
+          continue;
+        }
+        const nextSig = turnJobSignature(job);
         const isStreamingNow = active.has(job.status) && progressStreams.has(currentEl?.querySelector(".development-thread-body"));
         if (isStreamingNow || currentEl?.dataset.jobSig === nextSig) {
           continue;
@@ -1342,6 +1461,7 @@
           mounted.set(job.id, box);
           jobs.prepend(box);
         }
+        if (box.dataset.editingGoal === "true") continue;
         if (signature !== box.jobSignature) {
           box.jobSignature = signature;
           card(box, job, refreshJobs);

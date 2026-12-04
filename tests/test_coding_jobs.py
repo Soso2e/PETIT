@@ -827,3 +827,27 @@ def test_claim_next_skips_busy_repository_and_allows_empty_repository_pc_jobs(re
 
     jobs.finish(j1, "ready_for_review", summary="done")
     assert jobs.claim_next() == j2
+
+
+def test_update_queued_job_goal_api_and_conflicts(client, repository, development_quota):
+    j1 = jobs.create_development("edit-1", str(repository), "最初の依頼", "codex_sol", direct=True)["id"]
+    j2 = jobs.create_development("edit-2", str(repository), "順番待ちの元の依頼", "codex_sol", direct=True)["id"]
+
+    assert jobs.claim_next() == j1
+
+    assert client.patch(f"/api/coding/jobs/{j2}", json={"goal": "未認証"}).status_code == 401
+    admin(client)
+    res = client.patch(f"/api/coding/jobs/{j2}", json={"goal": "  編集後の依頼テキスト  "})
+    assert res.status_code == 200
+    assert res.json()["goal"] == "編集後の依頼テキスト"
+    assert jobs.get(j2)["goal"] == "編集後の依頼テキスト"
+
+    empty_res = client.patch(f"/api/coding/jobs/{j2}", json={"goal": "   "})
+    assert empty_res.status_code == 400
+
+    running_res = client.patch(f"/api/coding/jobs/{j1}", json={"goal": "実行中は変更不可"})
+    assert running_res.status_code == 409
+
+    jobs.cancel(j2)
+    cancelled_res = client.patch(f"/api/coding/jobs/{j2}", json={"goal": "取消後は変更不可"})
+    assert cancelled_res.status_code == 409
