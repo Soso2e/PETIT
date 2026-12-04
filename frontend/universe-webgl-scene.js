@@ -87,11 +87,12 @@
     return hash >>> 0;
   };
 
-  const DUE_BASE_HUE = {
-    overdue: 0,         // Red (0 deg)
-    "near-3": 26 / 360, // Orange (26 deg)
-    "near-7": 50 / 360, // Yellow (50 deg)
-    far: 135 / 360,     // Green (135 deg)
+  const DUE_PLANET_COLORS = {
+    overdue: 0xef4444, // Red
+    "near-3": 0xf97316, // Orange
+    "near-7": 0xfacc15, // Yellow
+    far: 0x22c55e,     // Green
+    none: 0x3b82f6,    // Blue (no due date)
   };
 
   const PARENT_RADIUS_BY_PRIORITY = {
@@ -108,17 +109,8 @@
       const hue = (hashString(key) % 360) / 360;
       return new THREE.Color().setHSL(hue, 0.62, 0.62);
     }
-    const baseHue = DUE_BASE_HUE[dueState];
-    if (baseHue === undefined) {
-      const variation = ((hashString(key) % 24) - 12) / 360;
-      const hue = (((215 / 360) + variation) + 1) % 1;
-      return new THREE.Color().setHSL(hue, type === "child" ? 0.48 : 0.52, type === "child" ? 0.60 : 0.54);
-    }
-    const variation = ((hashString(key) % 16) - 8) / 360;
-    const hue = ((baseHue + variation) + 1) % 1;
-    const saturation = type === "child" ? 0.70 : 0.78;
-    const lightness = type === "child" ? 0.62 : 0.52;
-    return new THREE.Color().setHSL(hue, saturation, lightness);
+    const hex = DUE_PLANET_COLORS[dueState] ?? DUE_PLANET_COLORS.none;
+    return new THREE.Color(hex);
   };
 
   const showStatus = (message) => {
@@ -206,11 +198,11 @@
       requestRender();
     });
 
-    state.scene.add(new THREE.HemisphereLight(0x9db5ff, 0x07091a, 1.15));
-    const coreLight = new THREE.PointLight(0x9fb6ff, 120, 72, 1.7);
+    state.scene.add(new THREE.HemisphereLight(0xf0f4ff, 0x101424, 1.15));
+    const coreLight = new THREE.PointLight(0xffffff, 110, 72, 1.7);
     coreLight.position.set(0, 0, 0);
     state.scene.add(coreLight);
-    const rimLight = new THREE.DirectionalLight(0xbdd4ff, 2.1);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 2.0);
     rimLight.position.set(-12, 18, 20);
     state.scene.add(rimLight);
 
@@ -934,7 +926,7 @@
   const createPlanet = (entry, radius, type) => {
     const color = colorFor(entry.taskId || entry.title, type, entry.dueState || "");
     const geometry = new THREE.SphereGeometry(radius, type === "child" ? 24 : 36, type === "child" ? 16 : 24);
-    const emissive = color.clone().multiplyScalar(type === "core" ? 0.5 : 0.28);
+    const emissive = color.clone().multiplyScalar(type === "core" ? 0.5 : 0.38);
     const material = new THREE.MeshStandardMaterial({
       color,
       emissive,

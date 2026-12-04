@@ -229,8 +229,8 @@ class UniverseWebglSceneTests(unittest.TestCase):
         scene_css = (FRONTEND / "universe-webgl-scene.css").read_text(encoding="utf-8")
         space_css = (FRONTEND / "univ-space.css").read_text(encoding="utf-8")
 
-        self.assertIn("DUE_BASE_HUE", scene_source)
-        for key in ("overdue:", '"near-3":', '"near-7":', "far:"):
+        self.assertIn("DUE_PLANET_COLORS", scene_source)
+        for key in ("overdue:", '"near-3":', '"near-7":', "far:", "none:"):
             self.assertIn(key, scene_source)
         self.assertIn('colorFor(entry.taskId || entry.title, type, entry.dueState || "")', scene_source)
 
