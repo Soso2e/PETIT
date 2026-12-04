@@ -1,8 +1,8 @@
 # 外部エージェント向けトークン認証
 
-> Status: **現行（初期段階＝読み取り専用を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)
+> Status: **現行（第1段階＝読み取り専用、第2段階＝タスク作成のみ書き込みを実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)
 >
-> 実装: `backend/agent_tokens.py`（保存・スコープ・監査・管理API）と `backend/setup_api.py` のミドルウェア（認証分岐）。
+> 実装: `backend/agent_tokens.py`（保存・スコープ・監査・管理API・タスク作成アダプタ）と `backend/setup_api.py` のミドルウェア（認証分岐）。
 
 Muse や Dots など外部AIエージェントが、PETIT Core を共通実行基盤として使うための恒常的なトークン認証。単なる読み取りAPIキーではなく、エージェントごとの発行・権限・失効・履歴を持つ仕組みとして設計し、段階的に書き込みやCLI実行へ広げる。
 
@@ -25,8 +25,8 @@ Muse や Dots など外部AIエージェントが、PETIT Core を共通実行�
 
 - 形式は `resource:action`（例: `tasks:read`）。パス→必要スコープの対応表は `backend/agent_tokens.py` の `_SCOPE_BY_PREFIX` の1か所だけに置く。
 - 対応表にないパスはトークンでは通らない（管理者のみ）。新しいエンドポイントは既定で fail-closed。
-- ワイルドカード: 発行時に受理するのは `*:read`（全リソースの読み取り）のみ。照合では `resource:*` も受理する形にしてあるが、初期段階では発行できない。
-- **初期段階の強制**: action が `read` 以外のスコープは発行自体を拒否し、認証時も GET/HEAD 以外のメソッドはスコープに関わらず403にする。二重に読み取り専用を守る。
+- ワイルドカード: 発行時に受理するのは `*:read`（全リソースの読み取り）のみ。照合でも `*:read` は読み取りにしか効かず、書き込みをカバーしない。`resource:*` は照合では受理する形にしてあるが、発行はできない。
+- **第2段階の書き込み境界**: 発行できる書き込みスコープは `tasks:write` のみで、開放する経路も `POST /api/agent/tasks` の1つだけ。それ以外の書き込みスコープ（`schedule:write`、`*:write` 等）は発行自体を拒否し、対応表にないメソッド・パスは引き続き403にする。
 
 初期カバー範囲（既存GET）:
 
@@ -48,9 +48,22 @@ Muse や Dots など外部AIエージェントが、PETIT Core を共通実行�
 
 1. 外部エージェントが `Authorization: Bearer petit_agent_...` を付けて `/api/*` を呼ぶ。
 2. ミドルウェアが接頭辞を見て agent-token 経路に入り、ハッシュで照合する（無効・失効は401）。
-3. メソッドが GET/HEAD 以外、対応表にないパス、スコープ不足はいずれも403。
+3. メソッド・パスから必要スコープを求め（`required_scope_for`）、対応がない場合とスコープ不足はいずれも403。
 4. 通過したリクエストは通常のハンドラへ進み、結果ステータスが監査に記録される。
 5. Bearer を付けないリクエストは従来通り（管理者Cookieが必要）。不正な `petit_agent_` トークンは管理者セッションがあっても fail-closed で401。
+
+## タスク作成（第2段階・#590）
+
+`POST /api/agent/tasks`（要 `tasks:write`）。body は `{title（必須）, due_date, priority, area, reason}` のみで、未知の項目は拒否する。
+
+agent-bridge は Turn 束縛の短期トークン前提のため恒常トークンからは直接呼べない。代わりに `backend/agent_tokens.py` の薄いアダプタが、エージェント専用の内部 Thread/Turn（Thread ID は `agent-token-<token id>`、タイトルは「外部エージェント: <名前>」）を発行し、agent-bridge と同じ手順で `create_task` Tool を呼ぶ:
+
+1. 公開 catalog の schema で引数を検証する。
+2. `tools.requires_confirmation("create_task")` が True なら `store.propose` で**承認待ちにして止める**（202 `awaiting_user_approval` を返す）。承認と消費は既存の確認APIが担い、承認なしに実行されることはない。
+3. False なら `brain.execute` で実行する。effect receipt、楽観的ローカル保存、Notion同期キューは既存の `create_task` 経路そのまま（201 `created`）。
+4. 呼び出しは Turn の messages に残り、Turn は `waiting_approval` / `completed` / `failed` で閉じる。監査（`agent_token_audit`）にもメソッド・パス・スコープ・結果ステータスが残る。
+
+現行の `create_task` は `low_risk_write` のため通常は即時実行される。これは既存設計の判定に従ったもので、アダプタ側で独自に緩めたり厳しくしたりはしていない。risk が `confirm_write` へ変われば同じコードのまま承認待ち経路に倒れる。
 
 ## 監査
 
@@ -69,14 +82,15 @@ Muse や Dots など外部AIエージェントが、PETIT Core を共通実行�
 
 UIは未実装。管理はこのAPI（と将来の設定画面）で行う。
 
-## 段階計画（未実装）
+## 段階計画
 
-1. **書き込みスコープ**: `tasks:write` 等を、既存の確認・承認・effect receipt の境界を通す形でのみ開放する。トークン単独で無承認の書き込みは行わない。
-2. **agent-bridge 再利用**: 外部トークンで認証したエージェントが、Tool catalog・risk・承認を通る Tool 呼び出しを使えるようにする。
-3. **CLI実行**: Coding Job の参照→開始をスコープ分けし、開始は承認必須にする。
-4. **エージェント間通信**: エージェント宛のメッセージ／委譲を監査可能な形で追加する。
-5. **Muse 側 Custom Connector**: 本APIを土台に Muse 側のコネクタを作り、実機の稼働中Coreで読み取り接続を検証する（PETIT側のマージ・デプロイ後）。
+1. **書き込みスコープ（タスク作成）**: 実装済み（#590）。上記「タスク作成」参照。
+2. **タスク完了・削除・更新**: `create_task` と同じアダプタ方式で、対象Toolごとにスコープを分けて開放する。削除は `destructive` として承認必須のままにする。
+3. **予定変更**: `schedule:write`。TimeTree書き込みとの役割分担（予定の正本はTimeTree、PETITは読み取り同期）を整理してから開放する。
+4. **CLI実行**: Coding Job の参照→開始をスコープ分けし、開始は承認必須にする。
+5. **エージェント間通信**: エージェント宛のメッセージ／委譲を監査可能な形で追加する。
+6. **Muse 側 Custom Connector**: 読み取り接続は検証済み。タスク作成への対応は、本段階のマージ・デプロイ後に Muse 用トークンへ `tasks:write` を追加発行して行う。
 
 ## runtime-flows.md との関係
 
-今回の変更は `/api/chat`・Thread/Turn API・Tool実行フローのいずれにも触れず、ミドルウェアの認証分岐と管理APIの追加のみのため、runtime-flows.md の更新対象外。
+第1段階はミドルウェアの認証分岐と管理APIの追加のみで更新対象外だった。第2段階は外部トークンからの Tool 呼び出し（確認付き書き込み・承認の消費・effect receipt の既存フローへの合流）を追加するため、runtime-flows.md に「外部エージェントトークンからのタスク作成」節を追加した。

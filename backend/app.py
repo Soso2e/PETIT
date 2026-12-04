@@ -42,7 +42,7 @@ def build_modules() -> tuple[ModuleDefinition, ...]:
         ModuleDefinition(id="builtin-tools", registrars=(tools.register_builtin_tools,)),
         ModuleDefinition(id="health", routers=(health.router,)),
         ModuleDefinition(id="setup", routers=(setup_api.router,), registrars=(setup_api.install,)),
-        ModuleDefinition(id="agent-tokens", routers=(agent_tokens.router,), dependencies=("setup",)),
+        ModuleDefinition(id="agent-tokens", routers=(agent_tokens.router, agent_tokens.agent_router), dependencies=("setup",)),
         ModuleDefinition(id="coding-jobs", routers=(coding_api.router,)),
         ModuleDefinition(id="durable-reads", routers=(durable_reads.router,)),
         ModuleDefinition(id="delegations", routers=(delegations.router,)),
