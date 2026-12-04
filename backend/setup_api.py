@@ -472,8 +472,13 @@ def connect(service: str):
         raise HTTPException(409, RETIRED_SDK_MESSAGE)
     data = settings.load()
     if service == "codex":
-        from . import codex_brain
-        return codex_brain.login()
+        from . import codex_brain, lmstudio_client
+        try:
+            return codex_brain.login()
+        except PermissionError:
+            raise HTTPException(400, "Codex設定フォルダにアクセスできません。Core実行ユーザーとフォルダ権限を確認してください。") from None
+        except (OSError, lmstudio_client.LMStudioError) as exc:
+            raise HTTPException(400, str(exc) or "Codex認証を開始できませんでした。CLIの導入・互換性を確認してください。") from None
     if service == "notion":
         from . import notion_client
         notion_client._get("/users/me")
@@ -492,8 +497,13 @@ def connect(service: str):
 
 @router.post("/services/codex/confirm", dependencies=[Depends(_admin)])
 def codex_confirm():
-    from . import codex_brain
-    result = codex_brain.account()
+    from . import codex_brain, lmstudio_client
+    try:
+        result = codex_brain.account()
+    except PermissionError:
+        raise HTTPException(400, "Codex設定フォルダにアクセスできません。Core実行ユーザーとフォルダ権限を確認してください。") from None
+    except (OSError, lmstudio_client.LMStudioError) as exc:
+        raise HTTPException(400, str(exc) or "Codex認証状態を確認できませんでした。CLIの導入・互換性を確認してください。") from None
     if result["authenticated"]:
         settings.update({"connected": sorted(set(settings.load()["connected"]) | {"codex"})})
     return result

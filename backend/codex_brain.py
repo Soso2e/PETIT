@@ -48,16 +48,26 @@ def executable() -> str | None:
     found = shutil.which("codex")
     if found:
         return found
-    # Stable official desktop launcher; never guess a versioned hash directory.
+    # Stable official desktop launchers; never guess a versioned hash directory.
     local = os.getenv("LOCALAPPDATA")
     if os.name == "nt" and local:
-        candidate = Path(local) / "OpenAI" / "Codex" / "bin" / "codex.exe"
-        try:
-            if candidate.is_file():
-                return str(candidate)
-        except OSError:
-            pass
+        candidates = (
+            Path(local) / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe",
+            Path(local) / "OpenAI" / "Codex" / "bin" / "codex.exe",
+        )
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                pass
     return None
+
+
+def _missing_executable_message() -> str:
+    if os.getenv("PETIT_CODEX_EXECUTABLE", "").strip():
+        return "PETIT_CODEX_EXECUTABLEに指定されたCodex CLIが見つかりません。.envの設定を見直すか空にしてサーバーを再起動してください。"
+    return "Codex CLIが見つかりません。サーバーのPATH・標準配置先またはPETIT_CODEX_EXECUTABLEを確認してください。"
 
 
 class CodexUnavailable(lmstudio_client.LMStudioError):
@@ -93,7 +103,9 @@ class RPC:
     def __init__(self, *, workspace=None, web_search="disabled", development=False):
         binary = executable()
         if not binary:
-            raise lmstudio_client.LMStudioError("Codex CLIが未導入です。公式CLIをサーバーへ導入してください。")
+            raise lmstudio_client.LMStudioError(_missing_executable_message())
+        if home := _configured_home():
+            home.mkdir(parents=True, exist_ok=True)
         from .agent_workspace import prepare
         self.workspace = Path(workspace) if workspace is not None else prepare()
         if web_search not in {"disabled", "cached", "live"}:
@@ -219,7 +231,7 @@ def status():
 def diagnose():
     result = status()
     if not result["installed"]:
-        return {**result, "error": "Codex CLIが見つかりません。サーバーのPATH・標準配置先またはPETIT_CODEX_EXECUTABLEを確認してください。"}
+        return {**result, "error": _missing_executable_message()}
     try:
         with tempfile.TemporaryDirectory(prefix="petit-codex-diagnose-") as workspace:
             client = RPC(workspace=workspace)
