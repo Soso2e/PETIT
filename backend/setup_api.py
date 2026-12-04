@@ -35,6 +35,49 @@ def _same_origin(request: Request):
         raise HTTPException(403, "操作元を確認できません。設定画面から操作してください。")
 
 
+def _agent_token_record(request: Request):
+    """The external agent token record for this request, or None.
+
+    Mirrors the middleware's rule exactly (same scope mapping), for router
+    dependencies that historically accepted only the admin session — e.g.
+    coding_api, whose own ``_admin`` dependency rejected scoped token
+    reads even after the middleware let them through (#597).
+    """
+    authorization = request.headers.get("authorization", "")
+    if not authorization.startswith("Bearer petit_agent_"):
+        return None
+    from . import agent_tokens
+
+    record = agent_tokens.authenticate(authorization.removeprefix("Bearer ").strip())
+    if record is None:
+        raise HTTPException(401, "エージェントトークンが無効か失効しています。")
+    scope = agent_tokens.required_scope_for(request.method, request.url.path)
+    if scope is None or not agent_tokens.has_scope(record["scopes"], scope):
+        raise HTTPException(403, "このトークンでは許可されていない操作です。")
+    return record
+
+
+def _admin_or_agent_token(request: Request):
+    """Admin session, or an external agent token covering this request."""
+    if settings.valid_session(request.cookies.get("petit_admin", "")):
+        return
+    if _agent_token_record(request) is None:
+        raise HTTPException(401, "管理者ログインが必要です。")
+
+
+def _same_origin_or_agent_token(request: Request):
+    """Same-origin check, waived for a scoped external agent token.
+
+    Bearer tokens are not ambient credentials (browsers never attach them
+    automatically), so the CSRF-oriented origin check does not apply; the
+    token's scope is the boundary instead.
+    """
+    if request.headers.get("authorization", "").startswith("Bearer petit_agent_"):
+        _agent_token_record(request)
+        return
+    _same_origin(request)
+
+
 TOKEN_AUTH_PREFIXES = ("/api/agent-bridge/", "/api/channels/discord/", "/api/guild/")
 
 
@@ -64,11 +107,12 @@ def install(app):
             # (agent_bridge / discord_api). Browsers never send those automatically,
             # so neither the admin cookie nor the same-origin check applies.
             token_auth = path.startswith(TOKEN_AUTH_PREFIXES)
-            # External agent tokens (#584): a `petit_agent_` Bearer token may
-            # read only the paths its scopes cover, plus the single stage 2
-            # write path (POST /api/agent/tasks with tasks:write, #590).
+            # External agent tokens (#584, #590, #597): a `petit_agent_`
+            # Bearer token may use only the paths its scopes cover — scoped
+            # reads, the Tool-call endpoints, and the few scoped REST writes
+            # (agent_tokens.required_scope_for is the single mapping).
             # Management of the tokens themselves stays admin-only, and any
-            # other non-read method fails closed. Admin cookie auth below is
+            # other method or path fails closed. Admin cookie auth below is
             # unchanged for everyone else.
             agent_record = None
             agent_scope = None
@@ -86,7 +130,10 @@ def install(app):
                     raise HTTPException(401, "エージェントトークンが無効か失効しています。")
                 agent_scope = agent_tokens.required_scope_for(request.method, path)
                 if agent_scope is None or not agent_tokens.has_scope(agent_record["scopes"], agent_scope):
-                    agent_tokens.record_audit(agent_record["agent_name"], request.method, path, 403, agent_scope)
+                    agent_tokens.record_audit(
+                        agent_record["agent_name"], request.method, path, 403, agent_scope,
+                        agent_tokens.audit_detail_for(request.method, path),
+                    )
                     raise HTTPException(403, "このトークンでは許可されていない操作です。")
             if path.startswith("/api/") and not is_public_api and not token_auth and agent_record is None:
                 _admin(request)
@@ -96,7 +143,10 @@ def install(app):
             if agent_record is not None:
                 from . import agent_tokens
 
-                agent_tokens.record_audit(agent_record["agent_name"], request.method, path, response.status_code, agent_scope)
+                agent_tokens.record_audit(
+                    agent_record["agent_name"], request.method, path, response.status_code, agent_scope,
+                    agent_tokens.audit_detail_for(request.method, path),
+                )
                 agent_tokens.touch(agent_record["id"])
         except HTTPException as exc:
             response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)

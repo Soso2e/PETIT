@@ -14,11 +14,22 @@ Only the sha256 hash of a token is stored, in SQLite (``storage/app.db``),
 next to the conversation/approval/effect-receipt ledger. The plaintext is
 returned exactly once, at issue/reissue time.
 
-Stage 1 was read-only. Stage 2 (#590) opens exactly one write path:
+Stage 1 was read-only. Stage 2 (#590) opened exactly one write path:
 ``POST /api/agent/tasks`` with the ``tasks:write`` scope, which creates a
 task through the existing Tool execution path (see ``request_create_task``).
-Everything else still fails closed (401/403): no other write scope can be
-issued, and no other non-read method or path passes with a token.
+
+Stage 3 (#597) completes the write surface so a token can be issued once
+with every scope it will ever need:
+
+- every public-catalog write Tool is callable through
+  ``POST /api/agent/tools/{tool}`` when the token holds the Tool's scope
+  (see ``TOOL_SCOPES``); execution still goes through the same Tool path
+  (schema validation, confirmation proposals, effect receipts);
+- the few writes with no Tool counterpart are opened as scoped REST paths
+  (conversation threads/turns, agent-task cancellation);
+- everything else still fails closed (401/403): ``*:write`` can never be
+  issued, setup/secret paths stay admin-only, and approvals themselves can
+  be proposed by a token but never decided by one.
 """
 from __future__ import annotations
 
@@ -53,11 +64,58 @@ READ_RESOURCES = {
     "system",
 }
 
-# The only write scope that can be issued in stage 2 (#590), and the single
-# path it opens. Task creation goes through the Tool execution path, never
-# through a direct REST write.
-WRITE_SCOPES = {"tasks:write"}
+# Write scopes that can be issued (stage 3, #597). ``*:write`` is never
+# issuable: an "everything" token enumerates these explicitly, so a scope
+# added later never silently widens an already-issued token.
+WRITE_SCOPES = {
+    "tasks:write",
+    "schedule:write",
+    "notifications:write",
+    "work:write",
+    "coding:write",
+    "jobs:write",
+    "memory:write",
+    "delegations:write",
+    "conversations:write",
+}
 TASK_CREATE_PATH = "/api/agent/tasks"
+TOOLS_PATH_PREFIX = "/api/agent/tools/"
+
+# Public-catalog write Tools an external agent may call, and the scope each
+# one needs. Tools outside this whitelist can never be called with a token,
+# even when they are public in chat (home-file writes, persona edits,
+# project registration and external sends stay admin/chat-only; see
+# docs/ops/external-agent-tokens.md). Execution always goes through the
+# Tool path — confirmation-required Tools stop at a proposal.
+TOOL_SCOPES: dict[str, str] = {
+    # tasks (task deletion does not exist in PETIT; cancel via update_task)
+    "create_task": "tasks:write",
+    "update_task": "tasks:write",
+    "complete_task": "tasks:write",
+    "set_task_parent": "tasks:write",
+    "retry_task_sync": "tasks:write",
+    # schedule (local events only; enforced in request_tool_call)
+    "add_schedule": "schedule:write",
+    # reminders / notifications
+    "create_reminder": "notifications:write",
+    "manage_reminder": "notifications:write",
+    # work sessions
+    "start_work_session": "work:write",
+    "update_work_session": "work:write",
+    "record_past_work": "work:write",
+    "delete_work_session": "work:write",
+    # coding jobs (start = propose_development_job, the public start path)
+    "propose_development_job": "coding:write",
+    "add_coding_repository": "coding:write",
+    "cancel_coding_task": "coding:write",
+    # background jobs (start; cancellation has no Tool, see REST rule below)
+    "delegate_background_research": "jobs:write",
+    # memory
+    "save_memory": "memory:write",
+    # delegations to other agents / CLIs
+    "delegate_to_agent": "delegations:write",
+    "cancel_delegation": "delegations:write",
+}
 
 # Path prefix -> required scope. The single place this mapping lives.
 # Longest prefixes are matched first; a path with no entry is admin-only
@@ -101,7 +159,8 @@ CREATE TABLE IF NOT EXISTS agent_token_audit (
     path       TEXT NOT NULL,
     scope      TEXT,
     status     INTEGER NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    detail     TEXT
 );
 """
 
@@ -109,6 +168,11 @@ CREATE TABLE IF NOT EXISTS agent_token_audit (
 def ensure_schema() -> None:
     with db.get_connection() as conn:
         conn.executescript(_SCHEMA)
+        # Stage 3 (#597): audit detail column (e.g. the Tool name) for
+        # databases created before it existed.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(agent_token_audit)")}
+        if "detail" not in columns:
+            conn.execute("ALTER TABLE agent_token_audit ADD COLUMN detail TEXT")
 
 
 def _hash(token: str) -> str:
@@ -119,9 +183,9 @@ def validate_scopes(scopes: list[str]) -> list[str]:
     """Normalise and validate scopes for issuance.
 
     Accepted: ``resource:read`` for a known resource, ``*:read``, and the
-    stage 2 write scopes in ``WRITE_SCOPES`` (only ``tasks:write``). Anything
-    else (including ``*:*`` and ``*:write``) is rejected so the write
-    boundary cannot be widened by configuration.
+    write scopes in ``WRITE_SCOPES``. Anything else (including ``*:*`` and
+    ``*:write``) is rejected so the write boundary cannot be widened by
+    configuration, and an "everything" token must enumerate its scopes.
     """
     cleaned: list[str] = []
     for raw in scopes:
@@ -155,14 +219,42 @@ def has_scope(granted: list[str], required: str) -> bool:
 def required_scope_for(method: str, path: str) -> str | None:
     """Scope required for a token to call ``method path``, or None.
 
-    Reads use the path mapping below. The only write is the task creation
-    endpoint, which requires ``tasks:write``. Everything else returns None
-    (admin-only), keeping unmapped methods and paths fail-closed.
+    Reads use the path mapping below. Writes are the Tool-call endpoints
+    (scope per Tool), the stage 2 task creation endpoint, and the few REST
+    writes that have no Tool counterpart (conversation threads/turns and
+    agent-task cancellation). Everything else returns None (admin-only),
+    keeping unmapped methods and paths fail-closed.
     """
     if method in {"GET", "HEAD", "OPTIONS"}:
         return required_scope(path)
     if method == "POST" and path == TASK_CREATE_PATH:
         return "tasks:write"
+    if method == "POST" and path.startswith(TOOLS_PATH_PREFIX):
+        tool = path[len(TOOLS_PATH_PREFIX):]
+        if tool and "/" not in tool:
+            return TOOL_SCOPES.get(tool)
+        return None
+    if method == "POST" and path == "/api/threads":
+        return "conversations:write"
+    if method == "POST" and path.startswith("/api/threads/") and path.endswith("/turns"):
+        return "conversations:write"
+    if method == "PATCH" and path.startswith("/api/threads/"):
+        return "conversations:write"
+    if method == "POST" and path.startswith("/api/turns/") and path.endswith("/cancel"):
+        return "conversations:write"
+    if method == "POST" and path.startswith("/api/agent-tasks/") and path.endswith("/cancel"):
+        return "jobs:write"
+    return None
+
+
+def audit_detail_for(method: str, path: str) -> str | None:
+    """Extra audit detail for Tool-call paths: the Tool name, nothing else."""
+    if method == "POST" and path.startswith(TOOLS_PATH_PREFIX):
+        tool = path[len(TOOLS_PATH_PREFIX):]
+        if tool and "/" not in tool:
+            return f"tool={tool}"
+    if method == "POST" and path == TASK_CREATE_PATH:
+        return "tool=create_task"
     return None
 
 
@@ -256,13 +348,20 @@ def touch(token_id: int) -> None:
         conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE id=?", (db.now_iso(), int(token_id)))
 
 
-def record_audit(agent_name: str, method: str, path: str, status: int, scope: str | None = None) -> None:
+def record_audit(
+    agent_name: str,
+    method: str,
+    path: str,
+    status: int,
+    scope: str | None = None,
+    detail: str | None = None,
+) -> None:
     """Record one token-authenticated request. No bodies or secrets are kept."""
     ensure_schema()
     with db.get_connection() as conn:
         conn.execute(
-            "INSERT INTO agent_token_audit (agent_name, method, path, scope, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (agent_name, method, path.split("?")[0], scope, int(status), db.now_iso()),
+            "INSERT INTO agent_token_audit (agent_name, method, path, scope, status, created_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (agent_name, method, path.split("?")[0], scope, int(status), db.now_iso(), detail),
         )
 
 
@@ -295,7 +394,8 @@ router = APIRouter(prefix="/api/setup/agent-tokens", tags=["agent-tokens"])
 
 class TokenCreate(BaseModel):
     agent_name: str = Field(min_length=1, max_length=100)
-    scopes: list[str] = Field(min_length=1, max_length=20)
+    # A full-enumeration token (#597) lists every read and write scope.
+    scopes: list[str] = Field(min_length=1, max_length=40)
 
 
 @router.post("", status_code=201, dependencies=[Depends(_admin)])
@@ -332,7 +432,7 @@ def reissue(token_id: int):
     return created
 
 
-# --- Token-authenticated task creation (#590, stage 2) ---
+# --- Token-authenticated Tool calls (#590 stage 2, #597 stage 3) ---
 #
 # agent-bridge cannot be reused as-is: its tokens are bound to one running
 # Turn issued internally for CLI agents. This adapter is the thin layer in
@@ -340,7 +440,7 @@ def reissue(token_id: int):
 # internal Thread/Turn for the agent, then follows the bridge's exact steps
 # (catalog schema validation, requires_confirmation -> propose, otherwise
 # brain.execute with effect receipts). No new write implementation exists
-# here: create_task itself, its Notion sync queue and its receipts are the
+# here: each Tool itself, its sync queues and its receipts are the
 # existing ones.
 
 agent_router = APIRouter(prefix="/api/agent", tags=["agent-api"])
@@ -358,41 +458,52 @@ class AgentTaskCreate(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
-def _agent_record(request: Request) -> dict[str, Any]:
+class AgentToolCall(BaseModel):
+    model_config = {"extra": "allow"}
+
+    def arguments(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
+def _agent_record(request: Request, scope: str) -> dict[str, Any]:
     """Re-authenticate the Bearer token for the handler (defense in depth).
 
-    The middleware has already enforced the ``tasks:write`` scope for this
-    path; the handler still needs the agent identity for its Turn and never
-    trusts the middleware alone.
+    The middleware has already enforced ``scope`` for this path; the
+    handler still needs the agent identity for its Turn and never trusts
+    the middleware alone.
     """
     authorization = request.headers.get("authorization") or ""
     record = authenticate(authorization.removeprefix("Bearer ").strip())
     if record is None:
         raise HTTPException(401, "エージェントトークンが無効か失効しています。")
-    if not has_scope(record["scopes"], "tasks:write"):
+    if not has_scope(record["scopes"], scope):
         raise HTTPException(403, "このトークンでは許可されていない操作です。")
     return record
 
 
-def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    """Create one task for an external agent through the Tool execution path.
+def _run_tool(
+    record: dict[str, Any],
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    message: str,
+    approval_reply: str,
+    done_reply: str,
+    require_key: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Run one Tool for an external agent through the Tool execution path.
 
-    Returns ``(status_code, body)``. When the Tool requires confirmation the
-    call is proposed and stops as ``awaiting_user_approval`` — it is never
-    executed here; the existing confirmation API consumes the approval.
+    Returns ``(status_code, body)`` where the body always carries
+    ``status`` (``awaiting_user_approval`` / ``completed`` / ``failed``),
+    ``request_id``, ``thread_id`` and ``result``. When the Tool requires
+    confirmation the call is proposed and stops — it is never executed
+    here; the existing confirmation API consumes the approval.
     """
     from uuid import uuid4
 
     from . import brain, request_context, tools
     from . import conversation_store as store
     from .provider_runtime import validate_arguments
-
-    unknown = sorted(set(arguments) - _TASK_FIELDS)
-    if unknown:
-        raise ValueError(f"未対応の項目です: {', '.join(unknown)}")
-    arguments = {key: value for key, value in arguments.items() if value is not None}
-    if not str(arguments.get("title") or "").strip():
-        raise ValueError("titleを指定してください。")
 
     agent_name = record["agent_name"]
     thread_id = f"agent-token-{record['id']}"
@@ -402,7 +513,7 @@ def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tu
         thread_id,
         request_id,
         {
-            "message": f"外部エージェント {agent_name} からのタスク作成",
+            "message": message,
             "is_admin": True,
             "source": "agent_token",
             "agent_name": agent_name,
@@ -411,19 +522,19 @@ def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tu
     store.claim(request_id)
     with request_context.bind(request_id=request_id, session_id=thread_id, is_admin=True, source="agent_token"):
         catalog = {item["function"]["name"]: item["function"] for item in brain.schemas()}
-        if "create_task" not in catalog:
-            raise ValueError("create_task Toolが利用できません。")
+        if tool_name not in catalog:
+            raise ValueError(f"{tool_name} Toolが利用できません。")
         validated = tools.parse_arguments(
-            "create_task",
-            validate_arguments(catalog["create_task"]["parameters"], json.dumps(arguments, ensure_ascii=False)),
+            tool_name,
+            validate_arguments(catalog[tool_name]["parameters"], json.dumps(arguments, ensure_ascii=False)),
         )
         call = {
             "id": "agent-" + uuid4().hex,
             "type": "function",
-            "function": {"name": "create_task", "arguments": store.encode(validated)},
+            "function": {"name": tool_name, "arguments": store.encode(validated)},
         }
-        used = [{"name": "create_task", "arguments": store.encode(validated)}]
-        if tools.requires_confirmation("create_task"):
+        used = [{"name": tool_name, "arguments": store.encode(validated)}]
+        if tools.requires_confirmation(tool_name):
             approval_id = store.propose(request_id, call, validated)
             raw = store.encode(
                 {
@@ -437,12 +548,12 @@ def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tu
                 request_id,
                 [
                     {"role": "assistant", "content": "", "tool_calls": [call]},
-                    {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, "create_task")},
+                    {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, tool_name)},
                 ],
             )
             store.finish(
                 request_id,
-                {"reply": "外部エージェントからのタスク作成が承認待ちです。", "used_tools": used},
+                {"reply": approval_reply, "used_tools": used},
                 status="waiting_approval",
             )
             return 202, {
@@ -450,45 +561,105 @@ def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tu
                 "approval_id": approval_id,
                 "request_id": request_id,
                 "thread_id": thread_id,
-                "task": None,
+                "result": None,
             }
         raw = brain.execute(request_id, call, validated)
         store.save_messages(
             request_id,
             [
                 {"role": "assistant", "content": "", "tool_calls": [call]},
-                {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, "create_task")},
+                {"role": "tool", "tool_call_id": call["id"], "content": brain.compact(raw, tool_name)},
             ],
         )
     try:
         value = json.loads(raw)
     except (TypeError, ValueError):
         value = {"text": str(raw)}
-    failed = brain.failed(raw) or not (isinstance(value, dict) and value.get("created"))
-    title = str(validated.get("title") or "")
+    failed = brain.failed(raw)
+    if not failed and require_key is not None:
+        failed = not (isinstance(value, dict) and value.get(require_key))
     store.finish(
         request_id,
         {
-            "reply": f"外部エージェント {agent_name} がタスク「{title}」を作成しました。" if not failed else "",
+            "reply": done_reply if not failed else "",
             "used_tools": used,
-            **({"error": str(value.get("error") or "create_task_failed")} if failed else {}),
+            **({"error": str(value.get("error") or f"{tool_name}_failed")} if failed else {}),
         },
         status="failed" if failed else "completed",
     )
     if failed:
         return 422, {"status": "failed", "request_id": request_id, "thread_id": thread_id, "result": value}
+    return 200, {"status": "completed", "request_id": request_id, "thread_id": thread_id, "result": value}
+
+
+def request_create_task(record: dict[str, Any], arguments: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Create one task for an external agent (stage 2 endpoint, kept).
+
+    Same Tool path as every other call; only the response shape is the
+    stage 2 one (201 + the created task) for compatibility.
+    """
+    unknown = sorted(set(arguments) - _TASK_FIELDS)
+    if unknown:
+        raise ValueError(f"未対応の項目です: {', '.join(unknown)}")
+    arguments = {key: value for key, value in arguments.items() if value is not None}
+    if not str(arguments.get("title") or "").strip():
+        raise ValueError("titleを指定してください。")
+
+    agent_name = record["agent_name"]
+    title = str(arguments.get("title") or "")
+    status, body = _run_tool(
+        record,
+        "create_task",
+        arguments,
+        message=f"外部エージェント {agent_name} からのタスク作成",
+        approval_reply="外部エージェントからのタスク作成が承認待ちです。",
+        done_reply=f"外部エージェント {agent_name} がタスク「{title}」を作成しました。",
+        require_key="created",
+    )
+    if status == 202:
+        return 202, {**body, "task": None}
+    if status != 200:
+        return status, body
+    value = body["result"] if isinstance(body.get("result"), dict) else {}
     return 201, {
         "status": "created",
-        "request_id": request_id,
-        "thread_id": thread_id,
+        "request_id": body["request_id"],
+        "thread_id": body["thread_id"],
         "task": value.get("task"),
         "source": value.get("source"),
     }
 
 
+def request_tool_call(record: dict[str, Any], tool_name: str, arguments: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Call one whitelisted write Tool for an external agent (#597).
+
+    The caller has already checked ``tool_name`` against ``TOOL_SCOPES``
+    and the token's scope. Argument shape is enforced by the public
+    catalog schema inside ``_run_tool`` (unknown fields are rejected
+    there). One Tool-specific guard lives here: schedules an agent adds
+    are local events only — the calendar of record is TimeTree and PETIT
+    itself never writes anywhere else.
+    """
+    arguments = {key: value for key, value in arguments.items() if value is not None}
+    if tool_name == "add_schedule":
+        destination = str(arguments.get("destination") or "local")
+        if destination != "local":
+            raise ValueError("外部エージェントからの予定追加はローカル予定（destination='local'）だけです。")
+        arguments["destination"] = "local"
+    agent_name = record["agent_name"]
+    return _run_tool(
+        record,
+        tool_name,
+        arguments,
+        message=f"外部エージェント {agent_name} からのTool呼び出し: {tool_name}",
+        approval_reply=f"外部エージェントからの{tool_name}が承認待ちです。",
+        done_reply=f"外部エージェント {agent_name} が {tool_name} を実行しました。",
+    )
+
+
 @agent_router.post("/tasks", status_code=201)
 def create_task_as_agent(payload: AgentTaskCreate, request: Request):
-    record = _agent_record(request)
+    record = _agent_record(request, "tasks:write")
     try:
         status, body = request_create_task(record, payload.model_dump())
     except (ValueError, TypeError) as exc:
@@ -496,3 +667,16 @@ def create_task_as_agent(payload: AgentTaskCreate, request: Request):
     if status != 201:
         return JSONResponse(body, status_code=status)
     return body
+
+
+@agent_router.post("/tools/{tool_name}")
+def call_tool_as_agent(tool_name: str, payload: AgentToolCall, request: Request):
+    scope = TOOL_SCOPES.get(tool_name)
+    if scope is None:
+        raise HTTPException(403, "このToolは外部エージェントには開放されていません。")
+    record = _agent_record(request, scope)
+    try:
+        status, body = request_tool_call(record, tool_name, payload.arguments())
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    return JSONResponse(body, status_code=status)

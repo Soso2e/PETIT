@@ -12,7 +12,12 @@ from typing import Literal
 
 from . import coding_jobs as jobs, setup_store as settings, setup_api, db, development_models, development_pc, development_threads
 
-router = APIRouter(prefix="/api/coding", tags=["coding"], dependencies=[Depends(setup_api._admin)])
+# Admin session, or an external agent token whose scope covers the request
+# (#597: the plain _admin dependency also rejected scoped coding:read tokens
+# that the middleware had already let through). Write endpoints keep their
+# own _same_origin dependencies and stay unreachable for tokens, whose
+# writes go through the Tool path instead.
+router = APIRouter(prefix="/api/coding", tags=["coding"], dependencies=[Depends(setup_api._admin_or_agent_token)])
 
 
 class Repositories(BaseModel):

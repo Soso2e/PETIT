@@ -87,14 +87,15 @@ def test_token_cannot_write(client):
     assert response.status_code == 403
 
 
-def test_other_write_scopes_cannot_be_issued(client):
-    # Stage 2 (#590) opens tasks:write only; every other write scope and
-    # wildcard writes stay unissuable.
-    for scopes in (["schedule:write"], ["*:write"], ["coding:write"]):
+def test_write_scope_issuance_rules(client):
+    # Stage 3 (#597): the nine catalogued write scopes are issuable, but
+    # wildcard writes and unknown scopes stay unissuable — an "everything"
+    # token enumerates its scopes explicitly.
+    for scopes in (["*:write"], ["*:*"], ["unknown:write"], ["tasks:delete"]):
         response = client.post("/api/setup/agent-tokens", json={"agent_name": "muse", "scopes": scopes})
         assert response.status_code == 400, scopes
-    created = issue(client, scopes=["tasks:write"])
-    assert created["scopes"] == ["tasks:write"]
+    created = issue(client, scopes=sorted(agent_tokens.WRITE_SCOPES))
+    assert created["scopes"] == sorted(agent_tokens.WRITE_SCOPES)
 
 
 def test_missing_and_invalid_tokens_are_401(client):
@@ -148,12 +149,27 @@ def test_scope_helpers():
     assert agent_tokens.has_scope(["*:read"], "coding:read")
     assert agent_tokens.has_scope(["tasks:read"], "tasks:read")
     assert not agent_tokens.has_scope(["tasks:read"], "coding:read")
-    # *:read never covers a write, and the only issuable write is tasks:write.
+    # *:read never covers a write; write scopes cover only themselves.
     assert not agent_tokens.has_scope(["*:read"], "tasks:write")
     assert agent_tokens.has_scope(["tasks:write"], "tasks:write")
+    assert not agent_tokens.has_scope(["tasks:write"], "coding:write")
     assert agent_tokens.required_scope_for("POST", "/api/agent/tasks") == "tasks:write"
     assert agent_tokens.required_scope_for("POST", "/api/notifications/tasks") is None
     assert agent_tokens.required_scope_for("GET", "/api/notifications/tasks") == "tasks:read"
+    # Stage 3 (#597): generic Tool calls resolve their scope per Tool.
+    assert agent_tokens.required_scope_for("POST", "/api/agent/tools/update_task") == "tasks:write"
+    assert agent_tokens.required_scope_for("POST", "/api/agent/tools/add_schedule") == "schedule:write"
+    assert agent_tokens.required_scope_for("POST", "/api/agent/tools/write_home_file") is None
+    assert agent_tokens.required_scope_for("POST", "/api/agent/tools/no_such_tool") is None
+    assert agent_tokens.required_scope_for("POST", "/api/agent/tools/") is None
+    # REST writes without a Tool counterpart.
+    assert agent_tokens.required_scope_for("POST", "/api/threads") == "conversations:write"
+    assert agent_tokens.required_scope_for("POST", "/api/threads/abc/turns") == "conversations:write"
+    assert agent_tokens.required_scope_for("PATCH", "/api/threads/abc") == "conversations:write"
+    assert agent_tokens.required_scope_for("POST", "/api/turns/req-1/cancel") == "conversations:write"
+    assert agent_tokens.required_scope_for("POST", "/api/agent-tasks/3/cancel") == "jobs:write"
+    assert agent_tokens.required_scope_for("POST", "/api/agent-tasks") is None
     assert agent_tokens.validate_scopes(["tasks:write"]) == ["tasks:write"]
+    assert agent_tokens.validate_scopes(["schedule:write"]) == ["schedule:write"]
     with pytest.raises(ValueError):
-        agent_tokens.validate_scopes(["schedule:write"])
+        agent_tokens.validate_scopes(["*:write"])
