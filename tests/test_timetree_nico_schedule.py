@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from backend import ambient, briefing, calendar_sync, config, db, request_context, service_sync, setup_store, situation, time_context, tools
+from backend import ambient, brain, briefing, calendar_sync, config, db, request_context, service_sync, setup_store, situation, time_context, tools
 from backend.tools import schedule
 
 
@@ -147,6 +149,49 @@ class TimeTreeNicoScheduleTests(unittest.TestCase):
 
         brief_events = briefing._events_for(today)
         self.assertEqual([e["title"] for e in brief_events], ["そその打ち合わせ"])
+
+    def test_get_schedule_without_date_prioritizes_upcoming_then_recent_past(self) -> None:
+        today_date = time_context.current_date()
+        today = today_date.isoformat()
+        next_week = (today_date + timedelta(days=7)).isoformat()
+        yesterday = (today_date - timedelta(days=1)).isoformat()
+
+        vevents = []
+        for idx in range(30):
+            day = f"201701{(idx % 28) + 1:02d}"
+            vevents.append(
+                f"BEGIN:VEVENT\nUID:old-{idx}\nDTSTART:{day}\nSUMMARY:古い予定{idx}\nCATEGORIES:work\nEND:VEVENT"
+            )
+        vevents.append(
+            f"BEGIN:VEVENT\nUID:recent-past\nDTSTART:{yesterday.replace('-', '')}\nSUMMARY:昨日の予定\nCATEGORIES:my plan\nEND:VEVENT"
+        )
+        vevents.append(
+            f"BEGIN:VEVENT\nUID:today-ev\nDTSTART:{today.replace('-', '')}T100000\nSUMMARY:今日の仕事\nCATEGORIES:work\nEND:VEVENT"
+        )
+        vevents.append(
+            f"BEGIN:VEVENT\nUID:future-ev\nDTSTART:{next_week.replace('-', '')}T150000\nSUMMARY:来週の予定\nCATEGORIES:my plan\nEND:VEVENT"
+        )
+        ics = "BEGIN:VCALENDAR\nVERSION:2.0\n" + "\n".join(vevents) + "\nEND:VCALENDAR\n"
+
+        setup_store.update(
+            {"completed": True, "calendar": "timetree", "connected": ["timetree"]},
+            {"timetree_email": "a@example.com", "timetree_password": "secret", "timetree_calendar": "cal-1"},
+        )
+        with patch("backend.calendar_sources.timetree.fetch_ics", return_value=ics):
+            service_sync.sync(manual=True)
+
+        with patch.object(service_sync, "sync", return_value={"ok": True, "skipped": True}):
+            res = schedule.get_schedule(scope="nico")
+
+        self.assertEqual(res["count"], 33)
+        titles = [e["title"] for e in res["events"]]
+        self.assertEqual(titles[:3], ["今日の仕事", "来週の予定", "昨日の予定"])
+
+        compacted = json.loads(brain.compact(json.dumps(res, ensure_ascii=False), "get_schedule"))
+        compacted_titles = [e["title"] for e in compacted["events"]]
+        self.assertEqual(compacted_titles[:3], ["今日の仕事", "来週の予定", "昨日の予定"])
+        self.assertIn("今日の仕事", compacted_titles)
+        self.assertIn("来週の予定", compacted_titles)
 
 
 if __name__ == "__main__":
