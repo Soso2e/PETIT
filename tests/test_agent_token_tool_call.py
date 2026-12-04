@@ -256,6 +256,89 @@ def test_conversations_write_creates_thread_and_non_admin_turn(client):
     assert response.status_code == 403
 
 
+def _propose_schedule(client, token, title):
+    response = call(
+        client, token, "add_schedule",
+        {"title": title, "start_time": "2026-12-09T15:00:00+09:00"},
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def _schedule_event_count(title):
+    with db.get_connection() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM calendar_events_cache WHERE title=?", (title,)
+        ).fetchone()[0]
+
+
+def test_approved_agent_tool_runs_once_without_brain_continuation(client, monkeypatch):
+    """Review fix (#597): approving an agent proposal runs only that Tool.
+
+    The Turn must not continue with brain.run afterwards — that would let
+    the model call further Tools with admin rights beyond the token's
+    scopes.
+    """
+    created = issue(client, ["schedule:write"])
+    body = _propose_schedule(client, created["token"], "承認フローの予定")
+
+    run = Mock(side_effect=AssertionError("agent Turn must not continue with brain.run"))
+    monkeypatch.setattr("backend.brain.run", run)
+
+    result = conversation_api.decide(body["approval_id"], True)
+    assert result["status"] == "completed"
+    run.assert_not_called()
+    assert _schedule_event_count("承認フローの予定") == 1
+    with db.get_connection() as conn:
+        receipts = conn.execute(
+            "SELECT COUNT(*) FROM effect_receipts WHERE request_id=?", (body["request_id"],)
+        ).fetchone()[0]
+    assert receipts == 1
+
+
+def test_approved_agent_tool_not_executed_after_token_revoked(client):
+    """Review fix (#597): the token is re-verified when approval is consumed."""
+    created = issue(client, ["schedule:write"])
+    body = _propose_schedule(client, created["token"], "失効後の予定")
+
+    assert client.post(f"/api/setup/agent-tokens/{created['id']}/revoke").status_code == 200
+
+    result = conversation_api.decide(body["approval_id"], True)
+    assert result["status"] == "failed"
+    assert _schedule_event_count("失効後の予定") == 0
+    with db.get_connection() as conn:
+        receipts = conn.execute(
+            "SELECT COUNT(*) FROM effect_receipts WHERE request_id=?", (body["request_id"],)
+        ).fetchone()[0]
+    assert receipts == 0
+
+
+def test_approved_agent_tool_not_executed_after_scope_removed(client):
+    """Review fix (#597): losing the Tool's scope after proposing blocks it."""
+    created = issue(client, ["schedule:write"])
+    body = _propose_schedule(client, created["token"], "スコープ喪失の予定")
+
+    with db.get_connection() as conn:
+        conn.execute("UPDATE agent_tokens SET scopes=? WHERE id=?", ('["tasks:write"]', created["id"]))
+
+    result = conversation_api.decide(body["approval_id"], True)
+    assert result["status"] == "failed"
+    assert _schedule_event_count("スコープ喪失の予定") == 0
+
+
+def test_rejected_agent_tool_finishes_cancelled_without_execution(client, monkeypatch):
+    created = issue(client, ["schedule:write"])
+    body = _propose_schedule(client, created["token"], "却下される予定")
+
+    run = Mock(side_effect=AssertionError("agent Turn must not continue with brain.run"))
+    monkeypatch.setattr("backend.brain.run", run)
+
+    result = conversation_api.decide(body["approval_id"], False)
+    assert result["status"] == "cancelled"
+    run.assert_not_called()
+    assert _schedule_event_count("却下される予定") == 0
+
+
 def test_setup_and_token_management_stay_admin_only(client):
     created = issue(client, sorted(agent_tokens.WRITE_SCOPES) + ["*:read"])
     headers = bearer(created["token"])

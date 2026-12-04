@@ -348,6 +348,50 @@ def touch(token_id: int) -> None:
         conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE id=?", (db.now_iso(), int(token_id)))
 
 
+_AGENT_THREAD_PREFIX = "agent-token-"
+
+
+def thread_token_id(thread_id: str) -> int | None:
+    """Token id bound to an external-agent Thread id, or None.
+
+    The adapter names its internal Threads ``agent-token-<token id>``
+    (see ``_run_tool``), which binds every Turn on the Thread — including
+    approval proposals made from it — to the issuing token.
+    """
+    text = str(thread_id or "")
+    if not text.startswith(_AGENT_THREAD_PREFIX):
+        return None
+    suffix = text[len(_AGENT_THREAD_PREFIX):]
+    return int(suffix) if suffix.isdigit() else None
+
+
+def active_record(token_id: int) -> dict[str, Any] | None:
+    """The token record for ``token_id``, or None when missing/revoked."""
+    ensure_schema()
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (int(token_id),)).fetchone()
+    if row is None or row["revoked_at"] is not None:
+        return None
+    return _public(row)
+
+
+def approval_block_reason(token_id: int, tool_name: str) -> str | None:
+    """Why an approved agent-token Tool call must not run, or None.
+
+    Checked again when an approval is consumed. The proposal itself binds
+    the Tool and its arguments (``turn_approvals``), but the token may
+    have been revoked — or stripped of the Tool's scope — after the
+    proposal was made; in that case the approved call must not execute.
+    """
+    record = active_record(token_id)
+    if record is None:
+        return "エージェントトークンが失効しているため、承認済みの操作を実行しませんでした。"
+    scope = TOOL_SCOPES.get(tool_name)
+    if scope is None or not has_scope(record["scopes"], scope):
+        return "エージェントのスコープで許可されていないため、承認済みの操作を実行しませんでした。"
+    return None
+
+
 def record_audit(
     agent_name: str,
     method: str,
