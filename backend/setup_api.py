@@ -65,9 +65,11 @@ def install(app):
             # so neither the admin cookie nor the same-origin check applies.
             token_auth = path.startswith(TOKEN_AUTH_PREFIXES)
             # External agent tokens (#584): a `petit_agent_` Bearer token may
-            # read only the paths its scopes cover. Management of the tokens
-            # themselves stays admin-only, and any non-read method fails
-            # closed. Admin cookie auth below is unchanged for everyone else.
+            # read only the paths its scopes cover, plus the single stage 2
+            # write path (POST /api/agent/tasks with tasks:write, #590).
+            # Management of the tokens themselves stays admin-only, and any
+            # other non-read method fails closed. Admin cookie auth below is
+            # unchanged for everyone else.
             agent_record = None
             agent_scope = None
             authorization = request.headers.get("authorization", "")
@@ -82,8 +84,8 @@ def install(app):
                 agent_record = agent_tokens.authenticate(authorization.removeprefix("Bearer ").strip())
                 if agent_record is None:
                     raise HTTPException(401, "エージェントトークンが無効か失効しています。")
-                agent_scope = agent_tokens.required_scope(path)
-                if request.method not in {"GET", "HEAD", "OPTIONS"} or agent_scope is None or not agent_tokens.has_scope(agent_record["scopes"], agent_scope):
+                agent_scope = agent_tokens.required_scope_for(request.method, path)
+                if agent_scope is None or not agent_tokens.has_scope(agent_record["scopes"], agent_scope):
                     agent_tokens.record_audit(agent_record["agent_name"], request.method, path, 403, agent_scope)
                     raise HTTPException(403, "このトークンでは許可されていない操作です。")
             if path.startswith("/api/") and not is_public_api and not token_auth and agent_record is None:
