@@ -92,11 +92,11 @@
       const hue = (hashString(key) % 360) / 360;
       return new THREE.Color().setHSL(hue, 0.62, 0.62);
     }
-    // Priority-based hue: high=red(0°), mid=orange(25°), low=green(135°)
-    const baseHue = priority === "high" ? 0 : priority === "low" ? 0.375 : 0.069;
-    const variation = ((hashString(key) % 30) - 15) / 360;
+    // Priority-based hue: high=red(0°), mid=orange(40°), low=green(135°)
+    const baseHue = priority === "high" ? 0 : priority === "low" ? 0.375 : 0.111;
+    const variation = ((hashString(key) % 20) - 10) / 360;
     const hue = ((baseHue + variation) + 1) % 1;
-    const saturation = type === "child" ? 0.68 : 0.72;
+    const saturation = type === "child" ? 0.70 : 0.78;
     const lightness = type === "child" ? 0.62 : 0.52;
     return new THREE.Color().setHSL(hue, saturation, lightness);
   };
