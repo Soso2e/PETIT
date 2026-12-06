@@ -374,10 +374,11 @@ def create(request_id, repository, goal, provider, *, approved=False, task_id=No
         job_id, now = uuid4().hex, db.now_iso()
         head = git(root, "rev-parse", "HEAD").strip()
         if base_commit is not None and base_commit != head:raise ValueError("開始コミットが変わりました。対象を更新してください。")
+        _, resolved_model, model_selection = development_models.default_for_provider(provider)
         connection.execute("INSERT INTO coding_jobs(id,request_id,input_hash,task_id,project_id,repository,base_commit,provider,model,goal,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, request_id, digest, task_id, project_id, str(root), head, provider,
-             brain_priority.target(provider).get("model") or "", goal, "queued" if approved else "proposed", now, now))
-        selection = {"provider": provider, "direct": approved}
+             resolved_model, goal, "queued" if approved else "proposed", now, now))
+        selection = {"provider": provider, "direct": approved, **model_selection}
         if research:
             # The research flag rides in the route selection (the job's
             # option record); run_job reads it from there.
@@ -1035,6 +1036,9 @@ def run_job(job_id):
     # Research jobs always take the isolated-clone path below, even when
     # a route row makes them look like modern (direct-repository) jobs.
     modern = "mode" in job and not research
+    resolved_by_dev_models = bool((job.get("selection") or {}).get("model_key")) or bool(
+        development_models.infer_model_key(job["provider"], job["model"], strict=True)
+    )
     pc = job.get("mode") == "pc"
     started = time.monotonic()
     checkout = None
@@ -1047,7 +1051,7 @@ def run_job(job_id):
         if not brain_priority.permitted(job["provider"], data):raise ValueError("CLI接続が解除されました。")
         if job["repository"]:
             require_repository(job["repository"])
-        if not modern and brain_priority.target(job["provider"]).get("model", "") != job["model"]:
+        if not modern and not resolved_by_dev_models and brain_priority.target(job["provider"]).get("model", "") != job["model"]:
             raise ValueError("CLIモデル設定が変更されました。")
     # Hold the display (and system) awake for this job only (#606). The
     # execution state is per-thread, so it is taken here — on the thread
@@ -1087,10 +1091,10 @@ def run_job(job_id):
         job = get(job_id)
         event(job_id, "workspace_continued" if continued and not continued["head_moved"] else "workspace_ready")
         target = brain_priority.target(job["provider"])
-        if modern:
+        if modern or resolved_by_dev_models:
             # Delegate-created routes may carry no effort in their
             # selection; fall back instead of failing the job on it.
-            target.update(model=job["model"], effort=job["selection"].get("effort") or "medium")
+            target.update(model=job["model"], effort=(job.get("selection") or {}).get("effort") or "medium")
 
         def progress(kind, detail=""):
             event(job_id, kind, detail)

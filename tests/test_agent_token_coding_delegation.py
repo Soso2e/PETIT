@@ -395,3 +395,59 @@ def test_research_job_runs_read_only_without_branch(tmp_path, monkeypatch):
     # The source repository gained no branch and no edits.
     assert jobs.git(root, "branch", "--list", "fix/petit-*").strip() == ""
     assert (root / "main.py").read_text() == "VALUE = 1\n"
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected_model_key", "expected_model"),
+    [
+        ("antigravity_cli", "antigravity_hydrogen", "gemini-4-hydrogen-medium"),
+        ("codex", "codex_sol", "gpt-6.2-sol"),
+        ("claude_code", "claude_sonnet", "sonnet"),
+    ],
+)
+def test_delegate_coding_task_uses_development_model_not_legacy_setup_model(
+    client, repositories, monkeypatch, provider, expected_model_key, expected_model
+):
+    root_a, _ = repositories
+    admin_setup = {
+        "connected": ["antigravity_cli", "codex", "claude_code"],
+        "antigravity_cli_enabled": True,
+        "claude_code_enabled": True,
+        "antigravity_cli_model": "gemini-3.8-flash-medium",
+        "codex_model": "legacy-codex-model",
+        "claude_code_model": "legacy-claude-model",
+    }
+    settings.update(admin_setup)
+    issued = issue(client, ["coding:read", "coding:write"], repositories=[root_a], auto_approve=True)
+    token = issued["token"]
+
+    response = call(client, token, "delegate_coding_task", delegate_args(root_a, provider=provider))
+    assert response.status_code == 200, response.text
+    job = jobs.get(response.json()["job_id"])
+    assert job["model"] == expected_model
+    assert job["selection"]["model_key"] == expected_model_key
+    assert job["selection"]["effort"] == "medium"
+
+    if provider == "antigravity_cli":
+        config.STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        seen = {}
+
+        def fake_run(run_provider, target, goal, invoke, check, progress):
+            seen["provider"] = run_provider
+            seen["model"] = target.get("model")
+            seen["effort"] = target.get("effort")
+            return "調査完了"
+
+        monkeypatch.setattr(coding_agents, "run", Mock(side_effect=fake_run))
+        res_resp = call(
+            client, token, "delegate_coding_task",
+            delegate_args(root_a, provider="antigravity_cli", research=True),
+        )
+        assert res_resp.status_code == 202, res_resp.text
+        conversation_api.decide(res_resp.json()["approval_id"], True)
+        res_job_id = [r["id"] for r in job_rows() if r["id"] != job["id"]][0]
+        jobs.cancel(job["id"])
+        assert jobs.pump()
+        assert jobs.get(res_job_id)["status"] == "completed", jobs.get(res_job_id)["error"]
+        assert seen == {"provider": "antigravity_cli", "model": "gemini-4-hydrogen-medium", "effort": "medium"}
+
