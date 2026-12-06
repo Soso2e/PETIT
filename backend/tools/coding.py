@@ -102,7 +102,7 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
         }
     job = jobs.create_development("chat:" + request_id, repository, goal, model_key, effort, lightweight,
                                   direct=direct, thread_id=target_thread_id, turn_id=request_id,
-                                  discord_target=discord_target)
+                                  discord_target=discord_target, agent_job=is_agent)
     return {
         "job_id": job["id"],
         "dev_thread_id": target_thread_id,
@@ -127,18 +127,21 @@ def delegate_coding_task(repository: str, goal: str, provider: str, base_commit:
         raise ValueError("ローカル専用Threadから外部CLIへ開発依頼を送信しません。")
     request_id, thread_id = request_context.current_ids()
     if not request_id:raise ValueError("request_id_required")
+    # Capture before thread_id may be overwritten with a Develop thread id.
+    is_from_agent = _is_agent_thread(thread_id)
     clean_dev_thread = str(dev_thread_id or "").strip()
     if clean_dev_thread:
         development_threads.verify(clean_dev_thread, repository)
         thread_id = clean_dev_thread
-    elif _is_agent_thread(thread_id):
+    elif is_from_agent:
         # External agents get a fresh Develop thread per delegation (#610),
         # so unrelated requests never share a checkout or CLI session.
         root = jobs.require_repository(repository)
         thread_id = development_threads.create(repository=str(root), title=goal.strip()[:120])["thread_id"]
     created = jobs.create("coding:" + request_id, repository, goal, provider, approved=True,
                           task_id=task_id, project_id=project_id, base_commit=base_commit,
-                          thread_id=thread_id, turn_id=request_id, research=research)
+                          thread_id=thread_id, turn_id=request_id, research=research,
+                          agent_job=is_from_agent)
     return {**created, "dev_thread_id": thread_id}
 
 
