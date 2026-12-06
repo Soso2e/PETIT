@@ -92,18 +92,19 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
     }
 
 
-@tool(name="delegate_coding_task", description="明示された開発依頼をCodex CLIかAntigravity CLIの別タスクへ渡す。確認画面で対象repository・目的・providerを確認する。元フォルダは変更せず開始時HEADのコピーで実装し、進捗は開発タスク画面で確認する。Push/PR/merge/任意Shellはしない。",
+@tool(name="delegate_coding_task", description="明示された開発依頼をCodex CLIかAntigravity CLIの別タスクへ渡す。確認画面で対象repository・目的・providerを確認する。元フォルダは変更せず開始時HEADのコピーで実装し、進捗は開発タスク画面で確認する。Push/PR/merge/任意Shellはしない。research=true の場合は調査専用（読み取り専用・ブランチなし）になり、結果の要約だけを回収する。",
       parameters={"type": "object", "properties": {"repository": {"type": "string"}, "goal": {"type": "string"},
-          "provider": {"type": "string", "enum": ["codex", "antigravity_cli", "claude_code"]}, "base_commit": {"type": "string"}, "task_id": {"type": "integer"}, "project_id": {"type": "string"}},
+          "provider": {"type": "string", "enum": ["codex", "antigravity_cli", "claude_code"]}, "base_commit": {"type": "string"}, "task_id": {"type": "integer"}, "project_id": {"type": "string"},
+          "research": {"type": "boolean", "description": "調査専用モード（読み取り専用・ブランチなし・結果のみ回収）にする場合は true。既定は開発モード。"}},
           "required": ["repository", "goal", "provider", "base_commit"], "additionalProperties": False}, requires_confirmation=True)
-def delegate_coding_task(repository: str, goal: str, provider: str, base_commit: str, task_id: int | None = None, project_id: str | None = None):
+def delegate_coding_task(repository: str, goal: str, provider: str, base_commit: str, task_id: int | None = None, project_id: str | None = None, research: bool = False):
     if request_context.local_only():
         raise ValueError("ローカル専用Threadから外部CLIへ開発依頼を送信しません。")
     request_id, thread_id = request_context.current_ids()
     if not request_id:raise ValueError("request_id_required")
     return jobs.create("coding:" + request_id, repository, goal, provider, approved=True,
                        task_id=task_id, project_id=project_id, base_commit=base_commit,
-                       thread_id=thread_id, turn_id=request_id)
+                       thread_id=thread_id, turn_id=request_id, research=research)
 
 
 @tool(name="get_coding_task_status", description="開発CLIのジョブIDまたは開発スレッドID（dev_thread_id）から、状態・変更・静的チェックと結果を取得する。",

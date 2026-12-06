@@ -278,7 +278,7 @@ def _decide_agent_turn(request_id: str, row: dict, item: dict, call: dict, argum
              "error": "ユーザーが承認しなかったため実行しませんでした。"},
             status="cancelled",
         )
-    blocked = agent_tokens.approval_block_reason(token_id, item["tool"])
+    blocked = agent_tokens.approval_block_reason(token_id, item["tool"], arguments)
     if blocked is not None:
         return store.finish(
             request_id,

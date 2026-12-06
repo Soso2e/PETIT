@@ -30,12 +30,27 @@ with every scope it will ever need:
 - everything else still fails closed (401/403): ``*:write`` can never be
   issued, setup/secret paths stay admin-only, and approvals themselves can
   be proposed by a token but never decided by one.
+
+Stage 4 (#602) opens CLI delegation (development / research jobs):
+
+- ``delegate_coding_task`` joins the whitelist. It lives outside the
+  public catalog, so the adapter falls back to the Tool Registry schema
+  for whitelisted Tools only (the public catalog itself is unchanged);
+- both delegation entry points (``propose_development_job`` and
+  ``delegate_coding_task``) are gated by a per-agent repository
+  allowlist (``allowed_repositories``, admin-managed, empty = no
+  delegation), re-checked when an approval is consumed;
+- ``GET /api/agent/tools`` lets a token discover the schemas of the
+  whitelisted Tools its scopes cover, plus its own allowlist;
+- ``delegate_coding_task`` gains a research mode (read-only, no branch,
+  summary only) alongside the existing development mode.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
 import json
+import os
 import secrets
 from typing import Any
 
@@ -80,6 +95,13 @@ WRITE_SCOPES = {
 }
 TASK_CREATE_PATH = "/api/agent/tasks"
 TOOLS_PATH_PREFIX = "/api/agent/tools/"
+TOOLS_LIST_PATH = "/api/agent/tools"
+
+# Tools that hand work to a local CLI on a repository. Calling one needs
+# ``coding:write`` *and* a repository inside the token's per-agent
+# allowlist (``allowed_repositories``); the check runs before any Turn or
+# proposal is created, and again when an approval is consumed.
+DELEGATION_TOOLS = {"propose_development_job", "delegate_coding_task"}
 
 # Public-catalog write Tools an external agent may call, and the scope each
 # one needs. Tools outside this whitelist can never be called with a token,
@@ -104,8 +126,10 @@ TOOL_SCOPES: dict[str, str] = {
     "update_work_session": "work:write",
     "record_past_work": "work:write",
     "delete_work_session": "work:write",
-    # coding jobs (start = propose_development_job, the public start path)
+    # coding jobs (propose = proposal path, delegate = direct delegation;
+    # both are gated by the per-agent repository allowlist, see below)
     "propose_development_job": "coding:write",
+    "delegate_coding_task": "coding:write",
     "add_coding_repository": "coding:write",
     "cancel_coding_task": "coding:write",
     # background jobs (start; cancellation has no Tool, see REST rule below)
@@ -150,7 +174,8 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
     scopes       TEXT NOT NULL DEFAULT '[]',
     created_at   TEXT NOT NULL,
     revoked_at   TEXT,
-    last_used_at TEXT
+    last_used_at TEXT,
+    allowed_repositories TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS agent_token_audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,6 +198,13 @@ def ensure_schema() -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(agent_token_audit)")}
         if "detail" not in columns:
             conn.execute("ALTER TABLE agent_token_audit ADD COLUMN detail TEXT")
+        # Stage 4 (#602): per-agent repository allowlist for CLI
+        # delegation, for databases created before it existed.
+        token_columns = {row["name"] for row in conn.execute("PRAGMA table_info(agent_tokens)")}
+        if "allowed_repositories" not in token_columns:
+            conn.execute(
+                "ALTER TABLE agent_tokens ADD COLUMN allowed_repositories TEXT NOT NULL DEFAULT '[]'"
+            )
 
 
 def _hash(token: str) -> str:
@@ -206,7 +238,16 @@ def has_scope(granted: list[str], required: str) -> bool:
     """True when ``granted`` covers ``required``.
 
     ``*:read`` covers reads only — it never covers a write scope.
+    As a *requirement*, ``*:read`` (used only for the agent's own
+    discovery endpoint, ``GET /api/agent/tools``) is satisfied by any
+    granted read scope: the response is filtered to what the token may
+    actually call, so no extra power is exposed.
     """
+    if required == "*:read":
+        return any(
+            scope == "*:read" or scope.endswith(":read") or scope.endswith(":*")
+            for scope in granted
+        )
     resource, _, action = required.partition(":")
     for scope in granted:
         if scope == required:
@@ -226,6 +267,9 @@ def required_scope_for(method: str, path: str) -> str | None:
     keeping unmapped methods and paths fail-closed.
     """
     if method in {"GET", "HEAD", "OPTIONS"}:
+        if path == TOOLS_LIST_PATH:
+            # Discovery of the caller's own callable Tools and allowlist.
+            return "*:read"
         return required_scope(path)
     if method == "POST" and path == TASK_CREATE_PATH:
         return "tasks:write"
@@ -268,6 +312,75 @@ def required_scope(path: str) -> str | None:
     return best[1] if best else None
 
 
+def _clean_repository_list(paths: list[str] | None) -> list[str]:
+    """Normalise an allowlist for storage (format level only).
+
+    Entries are absolute paths of PETIT-registered repositories, stored
+    as given (deduplicated case-insensitively). Resolution against the
+    registered roots happens in ``validate_repositories`` when an admin
+    sets the list, and again at delegation time.
+    """
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in paths or []:
+        entry = str(raw or "").strip()
+        if not entry:
+            continue
+        key = os.path.normcase(entry)
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(entry)
+    if len(cleaned) > 20:
+        raise ValueError("許可リポジトリは20件までです。")
+    return cleaned
+
+
+def validate_repositories(paths: list[str] | None) -> list[str]:
+    """Resolve admin-supplied allowlist entries to registered roots.
+
+    Every entry must name a repository PETIT already knows (registered
+    name or path); the resolved absolute root is what gets stored, so a
+    display name can never widen the list later.
+    """
+    from . import coding_jobs
+
+    resolved: list[str] = []
+    for raw in paths or []:
+        entry = str(raw or "").strip()
+        if not entry:
+            continue
+        try:
+            resolved.append(str(coding_jobs.require_repository(entry)))
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"許可リポジトリを指定できません（{entry}）: {exc}") from None
+    return _clean_repository_list(resolved)
+
+
+def repository_block_reason(record: dict[str, Any], arguments: dict[str, Any] | None) -> str | None:
+    """Why a delegation call must not proceed for this token, or None.
+
+    The repository argument is resolved to a registered root and must
+    appear in the token's allowlist. An empty allowlist blocks every
+    delegation (fail-closed), and an empty repository — which
+    ``propose_development_job`` would read as "the whole PC" — is never
+    acceptable from an external agent.
+    """
+    raw = str((arguments or {}).get("repository") or "").strip()
+    if not raw:
+        return "外部エージェントからの委任では repository の指定が必須です（対象未指定の委任はできません）。"
+    from . import coding_jobs
+
+    try:
+        root = coding_jobs.require_repository(raw)
+    except (ValueError, OSError) as exc:
+        return f"対象リポジトリを指定できません: {exc}"
+    allowed = {os.path.normcase(str(item)) for item in record.get("allowed_repositories") or []}
+    if os.path.normcase(str(root)) not in allowed:
+        return "このエージェントに許可されていないリポジトリです（許可リストは管理者が設定します）。"
+    return None
+
+
 def _public(row: Any) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -278,25 +391,53 @@ def _public(row: Any) -> dict[str, Any]:
         "revoked_at": row["revoked_at"],
         "last_used_at": row["last_used_at"],
         "active": row["revoked_at"] is None,
+        "allowed_repositories": json.loads(row["allowed_repositories"] or "[]"),
     }
 
 
-def create_token(agent_name: str, scopes: list[str]) -> dict[str, Any]:
+def create_token(
+    agent_name: str,
+    scopes: list[str],
+    allowed_repositories: list[str] | None = None,
+) -> dict[str, Any]:
     """Issue a token. The plaintext is in the result once and never stored."""
     name = str(agent_name or "").strip()
     if not name or len(name) > 100:
         raise ValueError("エージェント名を指定してください（100文字以内）。")
     cleaned = validate_scopes(scopes)
+    repositories = _clean_repository_list(allowed_repositories)
     ensure_schema()
     plaintext = TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = db.now_iso()
     with db.get_connection() as conn:
         cursor = conn.execute(
-            "INSERT INTO agent_tokens (agent_name, token_prefix, token_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?)",
-            (name, plaintext[: len(TOKEN_PREFIX) + 8], _hash(plaintext), json.dumps(cleaned), now),
+            "INSERT INTO agent_tokens (agent_name, token_prefix, token_hash, scopes, created_at, allowed_repositories) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, plaintext[: len(TOKEN_PREFIX) + 8], _hash(plaintext), json.dumps(cleaned), now, json.dumps(repositories)),
         )
         token_id = cursor.lastrowid
-    return {"id": token_id, "agent_name": name, "scopes": cleaned, "token": plaintext, "created_at": now}
+    return {
+        "id": token_id,
+        "agent_name": name,
+        "scopes": cleaned,
+        "token": plaintext,
+        "created_at": now,
+        "allowed_repositories": repositories,
+    }
+
+
+def set_allowed_repositories(token_id: int, repositories: list[str]) -> dict[str, Any] | None:
+    """Replace one token's repository allowlist (admin operation)."""
+    ensure_schema()
+    cleaned = _clean_repository_list(repositories)
+    with db.get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE agent_tokens SET allowed_repositories=? WHERE id=?",
+            (json.dumps(cleaned), int(token_id)),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (int(token_id),)).fetchone()
+    return _public(row)
 
 
 def list_tokens() -> list[dict[str, Any]]:
@@ -324,7 +465,11 @@ def reissue_token(token_id: int) -> dict[str, Any] | None:
     if row is None:
         return None
     revoke_token(token_id)
-    return create_token(row["agent_name"], json.loads(row["scopes"] or "[]"))
+    return create_token(
+        row["agent_name"],
+        json.loads(row["scopes"] or "[]"),
+        json.loads(row["allowed_repositories"] or "[]"),
+    )
 
 
 def authenticate(plaintext: str) -> dict[str, Any] | None:
@@ -375,13 +520,19 @@ def active_record(token_id: int) -> dict[str, Any] | None:
     return _public(row)
 
 
-def approval_block_reason(token_id: int, tool_name: str) -> str | None:
+def approval_block_reason(
+    token_id: int,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
+) -> str | None:
     """Why an approved agent-token Tool call must not run, or None.
 
     Checked again when an approval is consumed. The proposal itself binds
     the Tool and its arguments (``turn_approvals``), but the token may
     have been revoked — or stripped of the Tool's scope — after the
     proposal was made; in that case the approved call must not execute.
+    For delegation Tools the repository allowlist is re-checked against
+    the bound arguments for the same reason (#602).
     """
     record = active_record(token_id)
     if record is None:
@@ -389,6 +540,10 @@ def approval_block_reason(token_id: int, tool_name: str) -> str | None:
     scope = TOOL_SCOPES.get(tool_name)
     if scope is None or not has_scope(record["scopes"], scope):
         return "エージェントのスコープで許可されていないため、承認済みの操作を実行しませんでした。"
+    if arguments is not None and tool_name in DELEGATION_TOOLS:
+        blocked = repository_block_reason(record, arguments)
+        if blocked is not None:
+            return f"承認済みの委任を実行しませんでした。{blocked}"
     return None
 
 
@@ -440,15 +595,35 @@ class TokenCreate(BaseModel):
     agent_name: str = Field(min_length=1, max_length=100)
     # A full-enumeration token (#597) lists every read and write scope.
     scopes: list[str] = Field(min_length=1, max_length=40)
+    # Repositories this agent may delegate CLI work to (#602). Entries
+    # are resolved to registered roots at issuance; empty = no delegation.
+    allowed_repositories: list[str] = Field(default_factory=list, max_length=20)
+
+
+class RepositoriesUpdate(BaseModel):
+    allowed_repositories: list[str] = Field(max_length=20)
 
 
 @router.post("", status_code=201, dependencies=[Depends(_admin)])
 def issue(payload: TokenCreate):
     try:
-        created = create_token(payload.agent_name, payload.scopes)
+        repositories = validate_repositories(payload.allowed_repositories)
+        created = create_token(payload.agent_name, payload.scopes, repositories)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return created
+
+
+@router.patch("/{token_id}/repositories", dependencies=[Depends(_admin)])
+def update_repositories(token_id: int, payload: RepositoriesUpdate):
+    try:
+        repositories = validate_repositories(payload.allowed_repositories)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    record = set_allowed_repositories(token_id, repositories)
+    if record is None:
+        raise HTTPException(404, "対象のトークンが見つかりません。")
+    return record
 
 
 @router.get("", dependencies=[Depends(_admin)])
@@ -509,6 +684,14 @@ class AgentToolCall(BaseModel):
         return self.model_dump(exclude_none=True)
 
 
+def _authenticate(request: Request) -> dict[str, Any]:
+    authorization = request.headers.get("authorization") or ""
+    record = authenticate(authorization.removeprefix("Bearer ").strip())
+    if record is None:
+        raise HTTPException(401, "エージェントトークンが無効か失効しています。")
+    return record
+
+
 def _agent_record(request: Request, scope: str) -> dict[str, Any]:
     """Re-authenticate the Bearer token for the handler (defense in depth).
 
@@ -516,10 +699,7 @@ def _agent_record(request: Request, scope: str) -> dict[str, Any]:
     handler still needs the agent identity for its Turn and never trusts
     the middleware alone.
     """
-    authorization = request.headers.get("authorization") or ""
-    record = authenticate(authorization.removeprefix("Bearer ").strip())
-    if record is None:
-        raise HTTPException(401, "エージェントトークンが無効か失効しています。")
+    record = _authenticate(request)
     if not has_scope(record["scopes"], scope):
         raise HTTPException(403, "このトークンでは許可されていない操作です。")
     return record
@@ -594,6 +774,19 @@ def _run_tool(
         store.claim(request_id)
         with request_context.bind(request_id=request_id, session_id=thread_id, is_admin=True, source="agent_token"):
             catalog = {item["function"]["name"]: item["function"] for item in brain.schemas()}
+            if tool_name not in catalog:
+                # Whitelisted Tools outside the public catalog (e.g.
+                # delegate_coding_task, hidden from chat Brains) validate
+                # against the Tool Registry schema instead. This fallback
+                # is only reachable for TOOL_SCOPES entries — the callers
+                # gate on the whitelist first — and the public catalog
+                # itself is unchanged.
+                registry = {
+                    item["function"]["name"]: item["function"]
+                    for item in tools.openai_tools_schema()
+                }
+                if tool_name in registry:
+                    catalog[tool_name] = registry[tool_name]
             if tool_name not in catalog:
                 raise ValueError(f"{tool_name} Toolが利用できません。")
             validated = tools.parse_arguments(
@@ -709,13 +902,20 @@ def request_tool_call(record: dict[str, Any], tool_name: str, arguments: dict[st
     """Call one whitelisted write Tool for an external agent (#597).
 
     The caller has already checked ``tool_name`` against ``TOOL_SCOPES``
-    and the token's scope. Argument shape is enforced by the public
-    catalog schema inside ``_run_tool`` (unknown fields are rejected
-    there). One Tool-specific guard lives here: schedules an agent adds
-    are local events only — the calendar of record is TimeTree and PETIT
-    itself never writes anywhere else.
+    and the token's scope. Argument shape is enforced by the catalog
+    schema inside ``_run_tool`` (unknown fields are rejected there).
+    Two Tool-specific guards live here: schedules an agent adds are
+    local events only — the calendar of record is TimeTree and PETIT
+    itself never writes anywhere else — and CLI delegation is limited
+    to the token's repository allowlist.
     """
     arguments = {key: value for key, value in arguments.items() if value is not None}
+    if tool_name in DELEGATION_TOOLS:
+        # Checked before any Turn or approval proposal exists, so a
+        # delegation to an unlisted repository leaves nothing behind.
+        blocked = repository_block_reason(record, arguments)
+        if blocked is not None:
+            raise ValueError(blocked)
     if tool_name == "add_schedule":
         destination = str(arguments.get("destination") or "local")
         if destination != "local":
@@ -755,3 +955,49 @@ def call_tool_as_agent(tool_name: str, payload: AgentToolCall, request: Request)
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from None
     return JSONResponse(body, status_code=status)
+
+
+def _tool_function_schema(tool_name: str) -> dict[str, Any] | None:
+    """The argument schema for one Tool: public catalog first, then the
+    Tool Registry (for whitelisted Tools the catalog hides)."""
+    from . import brain, tools
+
+    for item in brain.schemas():
+        if item["function"]["name"] == tool_name:
+            return item["function"]
+    for item in tools.openai_tools_schema():
+        if item["function"]["name"] == tool_name:
+            return item["function"]
+    return None
+
+
+@agent_router.get("/tools")
+def list_tools_as_agent(request: Request):
+    """Discovery for external agents (#602).
+
+    Returns the schemas of exactly the whitelisted Tools this token's
+    scopes cover — nothing outside ``TOOL_SCOPES`` is ever listed — plus
+    the token's own repository allowlist, so an agent can learn the
+    delegation argument shapes and targets through the regular path
+    instead of guessing them.
+    """
+    record = _authenticate(request)
+    entries = []
+    for tool_name, scope in sorted(TOOL_SCOPES.items()):
+        if not has_scope(record["scopes"], scope):
+            continue
+        function = _tool_function_schema(tool_name)
+        if function is None:
+            continue
+        entries.append(
+            {
+                "name": tool_name,
+                "description": function.get("description", ""),
+                "parameters": function.get("parameters", {}),
+                "scope": scope,
+            }
+        )
+    return {
+        "tools": entries,
+        "allowed_repositories": record.get("allowed_repositories") or [],
+    }
