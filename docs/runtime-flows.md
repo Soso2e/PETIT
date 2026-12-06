@@ -369,6 +369,8 @@ flowchart TD
 
 CLI委任（`propose_development_job` / `delegate_coding_task`）は追加の安全弁を通る: 呼び出し前にエージェントごとのリポジトリ許可リスト（管理者のみ設定・空なら委任不可）で対象を照合し、承認消費時にも再検証する。`delegate_coding_task` は公開 catalog 外のため、検証スキーマだけ Tool Registry から取得する（catalog 自体は不変）。調査モード（`research=true`）のジョブは隔離クローンでブランチを作らず、チェックなしで `completed` になり summary だけを回収する。
 
+委任の自動承認（#608）: 管理者がトークンに `auto_approve_delegation` フラグを付けている場合、開発モードの `delegate_coding_task` だけは承認待ちを作らずに実行へ進む。承認を飛ばす代わりに、承認消費時と同じ再検証（トークンの有効性・スコープ・許可リスト）をキュー入りの前に実施し、ブロックされれば実行せず Turn を `failed` で閉じる。自動承認での開始は監査 detail（`tool=delegate_coding_task auto_approved`）に残る。research モードと他の Tool は従来通り承認待ちになる。
+
 Core再起動（`POST /api/agent/core/restart`、ピンポイントスコープ `core:restart`）は Turn / Tool 実行系を通らない運用操作で、管理者用と同じ `core_restart.requested` を立てるだけ。再起動で `running` ジョブが `interrupted` になり自動再実行されないため、実行系を占有するジョブ（`queued` / `running`）がある間は 409 で拒否する。ジョブの状態遷移そのものは変えない。
 
 ディスプレイ復帰（`POST /api/agent/display/wake`、ピンポイントスコープ `display:wake`、#606）も同じく Turn / Tool 実行系を通らない運用操作で、`display_power` が SendInput のマウス微移動（移動量ネットゼロ）で画面オフから復帰させる。点灯まででロック解除はせず、PC自体がスリープしている場合は Core が応答しないこと自体が切り分けになる。あわせてコーディングジョブの実行中は、`run_job` が実行スレッドで `SetThreadExecutionState` を保持し、ディスプレイ/スリープを抑止する（終了時に finally で必ず解除。ジョブの状態遷移そのものは変えない）。
@@ -386,7 +388,11 @@ flowchart TD
     Allow -->|一致| Validate
     Gate -->|no| Validate[brain.schemas の公開 catalog<br/>JSON Schema 検証<br/>catalog外のホワイトリストToolは Registry で検証]
     Validate --> Risk{requires_confirmation?<br/>例: create_task は low_risk_write<br/>add_schedule は confirm_write}
-    Risk -->|yes| Propose[store.propose<br/>202 awaiting_user_approval・実行しない]
+    Risk -->|yes| Auto{delegate 開発モード かつ<br/>auto_approve_delegation フラグ有効?}
+    Auto -->|yes| Recheck{承認消費時と同じ再検証<br/>トークン・スコープ・許可リスト}
+    Recheck -->|通過| Exec
+    Recheck -->|ブロック| Stop
+    Auto -->|no| Propose[store.propose<br/>202 awaiting_user_approval・実行しない]
     Propose --> Decide[既存の確認API<br/>conversation_api.decide が承認を一度消費<br/>決定はユーザーだけ]
     Risk -->|no| Exec[brain.execute<br/>effect receipt・Notion同期キュー等]
     Decide -->|承認| Exec
