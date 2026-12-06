@@ -312,6 +312,34 @@ def activity_summary(limit=30):
     return {"initialized": True, "jobs": [dict(row) for row in rows]}
 
 
+def active_execution_counts() -> dict[str, int]:
+    """Jobs occupying the coding execution system, counted by status.
+
+    ``running`` jobs are marked ``interrupted`` by a Core restart and
+    are never re-run automatically (see ``start``), and ``queued`` jobs
+    that are not cancel-requested are committed to the dispatcher, which
+    claims them in order — a restart would race the claim. Decision-
+    waiting states (``proposed``, ``waiting_approval``,
+    ``ready_for_review``, ``checks_failed``) run nothing and survive a
+    restart untouched, so they do not count. Like ``activity_summary``,
+    an uninitialized database counts as zero instead of initializing.
+    """
+    counts = {"queued": 0, "running": 0}
+    with db.get_connection() as connection:
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='coding_jobs'"
+        ).fetchone():
+            return counts
+        rows = connection.execute(
+            "SELECT status, COUNT(*) AS n FROM coding_jobs "
+            "WHERE status='running' OR (status='queued' AND cancel_requested=0) "
+            "GROUP BY status"
+        ).fetchall()
+    for row in rows:
+        counts[row["status"]] = int(row["n"])
+    return counts
+
+
 def list_jobs(thread_id=None):
     ensure_schema()
     with db.get_connection() as connection:

@@ -143,9 +143,13 @@ def install(app):
             if agent_record is not None:
                 from . import agent_tokens
 
+                # A handler may leave a more specific audit detail on
+                # the request (e.g. why a core restart was refused);
+                # it replaces the path-derived default, never widens it.
                 agent_tokens.record_audit(
                     agent_record["agent_name"], request.method, path, response.status_code, agent_scope,
-                    agent_tokens.audit_detail_for(request.method, path),
+                    getattr(request.state, "agent_audit_detail", None)
+                    or agent_tokens.audit_detail_for(request.method, path),
                 )
                 agent_tokens.touch(agent_record["id"])
         except HTTPException as exc:
