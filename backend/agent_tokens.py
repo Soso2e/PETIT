@@ -56,6 +56,15 @@ Stage 5 (#604) opens exactly one setup operation — Core restart:
 - admins can replace a token's scopes in place
   (``PATCH /api/setup/agent-tokens/{id}/scopes``) so a new scope never
   forces a reissue (rotation of the token value) on its own.
+
+Stage 6 (#606) opens one more pinpoint operation — display wake:
+
+- ``POST /api/agent/display/wake`` requires the pinpoint scope
+  ``display:wake`` and turns the host display back on via
+  ``display_power`` (a SendInput micro-move). It unlocks nothing and
+  cannot wake a PC that is itself asleep — a sleeping PC never answers
+  the call, which is exactly how callers tell the two states apart.
+  No other host/OS operation opens with it.
 """
 from __future__ import annotations
 
@@ -109,15 +118,18 @@ TASK_CREATE_PATH = "/api/agent/tasks"
 TOOLS_PATH_PREFIX = "/api/agent/tools/"
 TOOLS_LIST_PATH = "/api/agent/tools"
 CORE_RESTART_PATH = "/api/agent/core/restart"
+DISPLAY_WAKE_PATH = "/api/agent/display/wake"
 
 # Pinpoint scopes: a single named operation that is neither a resource
 # read nor one of the stage 3 write surfaces. ``core:restart`` (#604)
 # opens Core restart — and nothing else — to a token; the rest of
-# ``/api/setup/*`` stays admin-only. Generic names such as
+# ``/api/setup/*`` stays admin-only. ``display:wake`` (#606) likewise
+# opens only waking the host display. Generic names such as
 # ``system:write`` are deliberately not offered: the scope name itself
 # states the one operation it grants.
 PINPOINT_SCOPES = {
     "core:restart",
+    "display:wake",
 }
 
 # Tools that hand work to a local CLI on a repository. Calling one needs
@@ -299,6 +311,8 @@ def required_scope_for(method: str, path: str) -> str | None:
         return "tasks:write"
     if method == "POST" and path == CORE_RESTART_PATH:
         return "core:restart"
+    if method == "POST" and path == DISPLAY_WAKE_PATH:
+        return "display:wake"
     if method == "POST" and path.startswith(TOOLS_PATH_PREFIX):
         tool = path[len(TOOLS_PATH_PREFIX):]
         if tool and "/" not in tool:
@@ -327,6 +341,8 @@ def audit_detail_for(method: str, path: str) -> str | None:
         return "tool=create_task"
     if method == "POST" and path == CORE_RESTART_PATH:
         return "core_restart"
+    if method == "POST" and path == DISPLAY_WAKE_PATH:
+        return "display_wake"
     return None
 
 
@@ -1114,3 +1130,35 @@ def restart_core_as_agent(request: Request):
         "restarting": True,
         "active_coding_jobs": counts,
     }
+
+
+# --- Display wake for external agents (#606, stage 6) ---
+
+
+@agent_router.post("/display/wake")
+def wake_display_as_agent(request: Request):
+    """Turn the host display back on, for a scoped token.
+
+    The second pinpoint operation opened to tokens, under
+    ``display:wake``. When the display is off because the PC idled
+    (the PC itself is awake — it just answered this call), an external
+    agent driving the PC, e.g. through a browser extension, is stuck;
+    this endpoint injects a zero-net SendInput mouse move through
+    ``display_power`` to light the panel again. It does not unlock the
+    machine, and it cannot wake a sleeping PC: a sleeping PC never
+    answers, and that timeout is the caller's signal for that state.
+
+    The body reports facts only, so the caller can tell the states
+    apart: whether this platform supports waking at all, how long the
+    desktop had been idle before the attempt, and whether the input
+    was actually injected (it is not, e.g. from session 0). An
+    attempted-but-not-injected wake is a 502, not a silent success.
+    """
+    from . import display_power
+
+    _agent_record(request, "display:wake")
+    result = display_power.wake_display()
+    if result["attempted"] and not result["input_injected"]:
+        request.state.agent_audit_detail = "display_wake failed"
+        raise HTTPException(502, "ディスプレイ復帰のための入力を注入できませんでした（セッション状態を確認してください）。")
+    return result

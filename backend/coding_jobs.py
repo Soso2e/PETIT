@@ -16,7 +16,7 @@ import time
 from urllib.parse import quote
 from uuid import uuid4
 
-from . import (config, db, setup_store as settings, project_workspaces, brain_priority, coding_agents,
+from . import (config, db, display_power, setup_store as settings, project_workspaces, brain_priority, coding_agents,
                development_models, development_pc, development_roots)
 
 log = logging.getLogger(__name__)
@@ -996,6 +996,11 @@ def run_job(job_id):
             require_repository(job["repository"])
         if not modern and brain_priority.target(job["provider"]).get("model", "") != job["model"]:
             raise ValueError("CLIモデル設定が変更されました。")
+    # Hold the display (and system) awake for this job only (#606). The
+    # execution state is per-thread, so it is taken here — on the thread
+    # that runs the job — and released in the finally below, on every
+    # exit path. Best-effort: it never raises and never blocks the job.
+    display_power.acquire_job_awake()
     try:
         check()
         root = require_repository(job["repository"]) if job["repository"] else None
@@ -1103,6 +1108,7 @@ def run_job(job_id):
         message = str(exc) if isinstance(exc, (ValueError, LMStudioError)) else "開発タスクが停止しました（" + type(exc).__name__ + "）。接続・権限を確認してください。"
         finish(job_id, "failed", error=message[:1000])
     finally:
+        display_power.release_job_awake()
         from . import coding_stream
         coding_stream.clear(job_id)
         if checkout:

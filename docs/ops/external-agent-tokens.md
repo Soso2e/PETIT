@@ -1,6 +1,6 @@
 # 外部エージェント向けトークン認証
 
-> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)
+> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放、第6段階＝ディスプレイ復帰の開放を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)・[#606](https://github.com/Soso2e/PETIT/issues/606)
 >
 > 実装: `backend/agent_tokens.py`（保存・スコープ・監査・管理API・Tool呼び出しアダプタ）と `backend/setup_api.py` のミドルウェア（認証分岐）と依存ヘルパー。
 
@@ -57,13 +57,14 @@ Muse や Dots など外部AIエージェントが、PETIT Core を共通実行�
 | `delegations:write` | Tool: `delegate_to_agent` / `cancel_delegation`（catalogの可用性は既存ルールで文脈依存。可否は実行時に決まる） |
 | `conversations:write` | REST: `POST /api/threads`、`POST /api/threads/{id}/turns`、`PATCH /api/threads/{id}`、`POST /api/turns/{id}/cancel`（対応Toolが無いためREST開放。後述の非管理者制約つき） |
 
-### ピンポイントスコープ（第5段階）
+### ピンポイントスコープ（第5・6段階）
 
 リソースの読み書きではなく「単一の名前付き操作」だけを許可するスコープ。汎用名（`system:write` 等）は設けず、スコープ名自体が操作を表す。
 
 | スコープ | 開放する操作 |
 | --- | --- |
 | `core:restart` | REST: `POST /api/agent/core/restart`（Core再起動。実行中ジョブのガードつき、後述）。setup の他の操作は引き続き一切開けない |
+| `display:wake` | REST: `POST /api/agent/display/wake`（ホストのディスプレイ復帰、後述）。他のホスト/OS操作は一切開けない |
 
 ### ワイルドカード方針
 
@@ -80,7 +81,7 @@ fetch('/api/setup/agent-tokens', {
     '*:read',
     'tasks:write', 'schedule:write', 'notifications:write', 'work:write',
     'coding:write', 'jobs:write', 'memory:write', 'delegations:write',
-    'conversations:write', 'core:restart'
+    'conversations:write', 'core:restart', 'display:wake'
   ]})
 }).then(r => r.json()).then(d => console.log(d.token))
 ```
@@ -186,6 +187,20 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 - **ガード**: コーディングジョブが実行系を占有している間は再起動しない。数える状態は `running` と `queued`（取消要求なし）の2つ。再起動は `running` を `interrupted` に倒して自動再実行しない（`coding_jobs.start()` のリカバリ）ため直接の実害があり、`queued` はディスパッチャが順に claim する確定待ちで、再起動要求と claim の競合を避けるため。`proposed` / `waiting_approval` / `ready_for_review` / `checks_failed` はユーザーの判断待ちで実行しておらず、再起動後もそのまま残るため数えない。ブロック時は 409 で状態別件数を本文と監査 detail（`core_restart blocked queued=N running=M`）に残す。
 - **スコープの後付け**: スコープは発行時に焼き込まれるが、この段階のために再発行（値の入れ替え）を強いるのは避ける。管理者は `PATCH /api/setup/agent-tokens/{id}/scopes` で既存トークンのスコープを値据え置きのまま差し替えできる（検証は発行時と同じ。`*:write` はここでも付与できない）。手順は: 一覧で現在のスコープを確認 → `core:restart` を足した全量を PATCH → 既存の平文のまま再起動が使える。
 
+### ディスプレイ復帰（第6段階）
+
+PC は起きているのにディスプレイだけが落ちていると、外部エージェントが PC 側の操作（Chrome拡張経由のブラウザ操作など）をできずに詰まる。その復帰だけを開ける。
+
+- `POST /api/agent/display/wake`（要 `display:wake`）: 実装は `backend/display_power.py`。復帰手段は **SendInput によるマウス微移動（+1px → −1px、移動量ネットゼロ）**。実入力として扱われてアイドルタイマがリセットされ、画面オフから復帰する。WM_SYSCOMMAND / SC_MONITORPOWER(-1) のブロードキャストは、現在の Windows では無視されることが多くブロードキャスト送信自体もブロックし得るため不採用。`mouse_event` は SendInput の旧APIのため不採用。
+- **切り分け**: 対象は「PCは起きているが映像出力だけ止まっている」状態だけ。PC自体がスリープしていれば Core が応答しないため、このAPIはタイムアウトし、それ自体が呼び出し側の判別手段になる。レスポンスは事実だけを返す: `host_awake`（Coreが応答した時点で PC はスリープしていない）、`idle_seconds_before`（復帰試行直前の最終入力からの経過秒。GetLastInputInfo 由来、取れない環境では null）、`attempted` / `method` / `input_injected`、`supported` / `platform`。
+- **制約**: 復帰は「点灯」までで、**ロック解除はしない**（ロック画面が点くだけ）。モニター本体の電源オフ・入力切替違いはソフトウェアでは解決できない。SendInput は Core が動くセッションでのみ効く（Core はユーザーのログオンセッション常駐が前提。セッション0では注入できず、その場合は 502 で「注入失敗」を返し、監査 detail は `display_wake failed` になる）。非Windowsでは `supported: false` を 200 で返し、何も操作しない。
+- スコープの後付けは Core 再起動と同じ PATCH（値据え置き）で行う。
+
+### ジョブ実行中のスリープ抑止（第6段階）
+
+- コーディングジョブの実行中は、`coding_jobs.run_job` が実行スレッドで `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` を保持し、終了時（正常・異常・取消を問わず finally）で `ES_CONTINUOUS` のみに戻す。実行中にディスプレイが落ちたり PC がスリープしたりして、後続の確認・操作が滞るのを防ぐ。
+- 状態はスレッド単位のため、設定と解除はジョブを実行するスレッド自身が行う。常時抑止はしない（ジョブ実行中だけ）。抑止の失敗はジョブ実行を妨げない（best-effort、非Windowsでは何もしない）。
+
 ## 対象外（開けないもの）
 
 | 対象 | 理由 |
@@ -229,7 +244,8 @@ UIは未実装。管理はこのAPI（と将来の設定画面）で行う。
 3. **Muse 側 Custom Connector**: 実装済み（読み取り＋書き込みコマンド、全部入りトークンで実測検証済み）。
 4. **CLI委任の開通**: 実装済み（#602、本書）。委任系2経路＋許可リスト＋スキーマ参照＋調査モード。デプロイ後に実機で delegate→結果取得を通しで確認する。
 5. **Core再起動の開放**: 実装済み（#604、本書）。ピンポイントスコープ `core:restart`＋実行中ジョブガード＋スコープの値据え置き差し替え（PATCH .../scopes）。デプロイ後に実機で、許可リスト登録済みトークンへのスコープ追加と再起動を通しで確認する。
-6. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
+6. **ディスプレイ復帰の開放**: 実装済み（#606、本書）。ピンポイントスコープ `display:wake`＋SendInput 微移動による復帰＋状態の区別情報。あわせてコーディングジョブ実行中だけのスリープ/画面オフ抑止。デプロイ後に実機で、画面を落とした状態からトークン経由で復帰できることと、ジョブ実行中にスリープへ移行しないことを確認する。
+7. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
 
 ## runtime-flows.md との関係
 
