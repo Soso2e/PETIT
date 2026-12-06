@@ -38,6 +38,17 @@ def add_coding_repository(path: str):
     return {"registered": True, "already_registered": False, "path": resolved, "repositories": jobs.roots()}
 
 
+def _is_agent_thread(thread_id) -> bool:
+    """True on an external-agent token's internal Thread (#610).
+
+    Keyed on the Thread id rather than the request source: an approval
+    consumed later runs the Tool under a re-bound context whose source
+    is not ``agent_token``.
+    """
+    from .. import agent_tokens
+    return agent_tokens.thread_token_id(thread_id) is not None
+
+
 @tool(name="propose_development_job",
       description="開発・コード修正・リポジトリ調査・PCファイル作業の依頼を開発ジョブとして登録する（Webでは開始確認待ち、Discordでは即座にバックグラウンド実行キューへ入り会話はブロックしない）。goal には利用者の依頼を原文のまま入れ、会話の文脈がないと分からない対象や前提だけを補う。利用者が言っていない制約・手順・完了条件は足さない（進め方はCLIが決める）。repository には登録名か登録済みの絶対パスを指定する。対象の登録名が「現在状況」の開発対象に出ていればそのまま使い、出ていない・どれか分からない場合だけ先に list_coding_repositories で確認する。全PCが意図された場合は repository を空文字にする。軽量な読み取り調査だけ lightweight を true にする。既存の開発スレッドの続き（同じ作業場所・ブランチ・CLIセッションを引き継ぐ場合）は dev_thread_id にその開発スレッドIDを指定する。新規で始める場合は dev_thread_id を省略する。",
       parameters={"type": "object", "properties": {
@@ -59,16 +70,21 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
         raise ValueError("request_id_required")
     source = request_context.current_source()
     is_discord = source == "discord"
-    # External agent tokens (#610) delegate without an owner gate: the job
-    # queues at once (like Discord) in its own new Develop thread. The
-    # token's repository allowlist is the boundary (checked before this).
-    is_agent = source == "agent_token"
-    direct = is_discord or is_agent
+    # External agent tokens (#610) always get their own new Develop
+    # thread. A token an admin flagged for delegation auto-approval (#608)
+    # queues the job at once (like Discord); otherwise it waits for the
+    # owner's start as before.
+    is_agent = _is_agent_thread(thread_id)
+    if is_agent:
+        from .. import agent_tokens
+        direct = agent_tokens.thread_auto_approves_delegation(thread_id)
+    else:
+        direct = is_discord
     clean_dev_thread = str(dev_thread_id or "").strip()
     if clean_dev_thread:
         development_threads.verify(clean_dev_thread, repository)
         target_thread_id = clean_dev_thread
-    elif direct:
+    elif is_discord or is_agent:
         root = jobs.require_repository(repository) if repository else None
         target_thread_id = development_threads.create(
             repository=str(root) if root else "",
@@ -115,7 +131,7 @@ def delegate_coding_task(repository: str, goal: str, provider: str, base_commit:
     if clean_dev_thread:
         development_threads.verify(clean_dev_thread, repository)
         thread_id = clean_dev_thread
-    elif request_context.current_source() == "agent_token":
+    elif _is_agent_thread(thread_id):
         # External agents get a fresh Develop thread per delegation (#610),
         # so unrelated requests never share a checkout or CLI session.
         root = jobs.require_repository(repository)

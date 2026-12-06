@@ -66,13 +66,27 @@ Stage 6 (#606) opens one more pinpoint operation — display wake:
   the call, which is exactly how callers tell the two states apart.
   No other host/OS operation opens with it.
 
-Stage 7 (#610) makes delegation usable without a human in the loop:
+Stage 7 (#608) lets an admin flag a token for delegation auto-approval:
 
-- delegation is auto-approved for tokens (``AUTO_APPROVED_TOOLS``;
-  ``propose_development_job`` queues directly, like Discord) — the
-  ``coding:write`` scope and the repository allowlist are the boundary;
-- every delegation opens a new Develop thread unless ``dev_thread_id``
-  continues one on the same repository;
+- a token with ``auto_approve_delegation`` (admin-managed only, like
+  the repository allowlist) calling ``delegate_coding_task`` in
+  development mode skips the approval stop and queues immediately —
+  delegation works on an isolated copy of HEAD and never pushes,
+  opens PRs or merges, so review happens later at
+  ``ready_for_review``. Research mode and every other Tool keep the
+  approval stop, and the approval flow itself is untouched;
+- the re-validation approval consumption performs (live token, Tool
+  scope, repository allowlist) still runs, against a fresh record,
+  before anything is queued; auto-approved calls are marked in the
+  audit detail so they can be told apart from user-approved ones.
+
+#610 builds on it for the agent side of the round trip:
+
+- every delegation from a token opens a new Develop thread unless
+  ``dev_thread_id`` continues one on the same repository, so unrelated
+  requests never share a checkout or CLI session;
+- ``propose_development_job`` follows the same ``auto_approve_delegation``
+  flag: flagged tokens queue the job at once instead of ``proposed``;
 - delegation responses carry ``job_id`` / ``dev_thread_id`` at the top
   level, so the agent polls ``GET /api/coding/jobs/{job_id}``.
 """
@@ -148,12 +162,6 @@ PINPOINT_SCOPES = {
 # proposal is created, and again when an approval is consumed.
 DELEGATION_TOOLS = {"propose_development_job", "delegate_coding_task"}
 
-# Tools an external agent runs without an owner approval even though the
-# chat path asks for one (#610). Delegation is gated by ``coding:write``
-# plus the per-agent repository allowlist instead; every other
-# confirmation-required Tool still stops at a proposal.
-AUTO_APPROVED_TOOLS = {"delegate_coding_task"}
-
 # Public-catalog write Tools an external agent may call, and the scope each
 # one needs. Tools outside this whitelist can never be called with a token,
 # even when they are public in chat (home-file writes, persona edits,
@@ -226,7 +234,8 @@ CREATE TABLE IF NOT EXISTS agent_tokens (
     created_at   TEXT NOT NULL,
     revoked_at   TEXT,
     last_used_at TEXT,
-    allowed_repositories TEXT NOT NULL DEFAULT '[]'
+    allowed_repositories TEXT NOT NULL DEFAULT '[]',
+    auto_approve_delegation INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS agent_token_audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -255,6 +264,12 @@ def ensure_schema() -> None:
         if "allowed_repositories" not in token_columns:
             conn.execute(
                 "ALTER TABLE agent_tokens ADD COLUMN allowed_repositories TEXT NOT NULL DEFAULT '[]'"
+            )
+        # Stage 7 (#608): per-token delegation auto-approval flag, for
+        # databases created before it existed.
+        if "auto_approve_delegation" not in token_columns:
+            conn.execute(
+                "ALTER TABLE agent_tokens ADD COLUMN auto_approve_delegation INTEGER NOT NULL DEFAULT 0"
             )
 
 
@@ -452,6 +467,7 @@ def _public(row: Any) -> dict[str, Any]:
         "last_used_at": row["last_used_at"],
         "active": row["revoked_at"] is None,
         "allowed_repositories": json.loads(row["allowed_repositories"] or "[]"),
+        "auto_approve_delegation": bool(row["auto_approve_delegation"]),
     }
 
 
@@ -459,6 +475,7 @@ def create_token(
     agent_name: str,
     scopes: list[str],
     allowed_repositories: list[str] | None = None,
+    auto_approve_delegation: bool = False,
 ) -> dict[str, Any]:
     """Issue a token. The plaintext is in the result once and never stored."""
     name = str(agent_name or "").strip()
@@ -471,8 +488,8 @@ def create_token(
     now = db.now_iso()
     with db.get_connection() as conn:
         cursor = conn.execute(
-            "INSERT INTO agent_tokens (agent_name, token_prefix, token_hash, scopes, created_at, allowed_repositories) VALUES (?, ?, ?, ?, ?, ?)",
-            (name, plaintext[: len(TOKEN_PREFIX) + 8], _hash(plaintext), json.dumps(cleaned), now, json.dumps(repositories)),
+            "INSERT INTO agent_tokens (agent_name, token_prefix, token_hash, scopes, created_at, allowed_repositories, auto_approve_delegation) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name, plaintext[: len(TOKEN_PREFIX) + 8], _hash(plaintext), json.dumps(cleaned), now, json.dumps(repositories), 1 if auto_approve_delegation else 0),
         )
         token_id = cursor.lastrowid
     return {
@@ -482,6 +499,7 @@ def create_token(
         "token": plaintext,
         "created_at": now,
         "allowed_repositories": repositories,
+        "auto_approve_delegation": bool(auto_approve_delegation),
     }
 
 
@@ -521,6 +539,25 @@ def set_scopes(token_id: int, scopes: list[str]) -> dict[str, Any] | None:
     return _public(row)
 
 
+def set_auto_approve_delegation(token_id: int, enabled: bool) -> dict[str, Any] | None:
+    """Set one token's delegation auto-approval flag (admin operation, #608).
+
+    Admin-only like the allowlist PATCH: a token holder must never be
+    able to grant itself auto-approval (that would be privilege
+    escalation past the approval gate the flag bypasses).
+    """
+    ensure_schema()
+    with db.get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE agent_tokens SET auto_approve_delegation=? WHERE id=?",
+            (1 if enabled else 0, int(token_id)),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (int(token_id),)).fetchone()
+    return _public(row)
+
+
 def list_tokens() -> list[dict[str, Any]]:
     ensure_schema()
     with db.get_connection() as conn:
@@ -550,6 +587,7 @@ def reissue_token(token_id: int) -> dict[str, Any] | None:
         row["agent_name"],
         json.loads(row["scopes"] or "[]"),
         json.loads(row["allowed_repositories"] or "[]"),
+        auto_approve_delegation=bool(row["auto_approve_delegation"]),
     )
 
 
@@ -575,6 +613,16 @@ def touch(token_id: int) -> None:
 
 
 _AGENT_THREAD_PREFIX = "agent-token-"
+
+
+def thread_auto_approves_delegation(thread_id: str) -> bool:
+    """Whether the external-agent Thread's token is flagged for delegation
+    auto-approval (#608), read fresh. False for any non-agent Thread."""
+    token_id = thread_token_id(thread_id)
+    if token_id is None:
+        return False
+    record = active_record(token_id)
+    return bool(record and record.get("auto_approve_delegation"))
 
 
 def thread_token_id(thread_id: str) -> int | None:
@@ -679,10 +727,18 @@ class TokenCreate(BaseModel):
     # Repositories this agent may delegate CLI work to (#602). Entries
     # are resolved to registered roots at issuance; empty = no delegation.
     allowed_repositories: list[str] = Field(default_factory=list, max_length=20)
+    # Skip the approval stop for development-mode delegate_coding_task
+    # calls from this token (#608). Admin-set only, at issuance or via
+    # the dedicated PATCH; never settable by the token itself.
+    auto_approve_delegation: bool = False
 
 
 class RepositoriesUpdate(BaseModel):
     allowed_repositories: list[str] = Field(max_length=20)
+
+
+class AutoApproveDelegationUpdate(BaseModel):
+    auto_approve_delegation: bool
 
 
 class ScopesUpdate(BaseModel):
@@ -695,7 +751,12 @@ class ScopesUpdate(BaseModel):
 def issue(payload: TokenCreate):
     try:
         repositories = validate_repositories(payload.allowed_repositories)
-        created = create_token(payload.agent_name, payload.scopes, repositories)
+        created = create_token(
+            payload.agent_name,
+            payload.scopes,
+            repositories,
+            auto_approve_delegation=payload.auto_approve_delegation,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return created
@@ -719,6 +780,14 @@ def update_scopes(token_id: int, payload: ScopesUpdate):
         record = set_scopes(token_id, payload.scopes)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    if record is None:
+        raise HTTPException(404, "対象のトークンが見つかりません。")
+    return record
+
+
+@router.patch("/{token_id}/auto-approve-delegation", dependencies=[Depends(_admin)])
+def update_auto_approve_delegation(token_id: int, payload: AutoApproveDelegationUpdate):
+    record = set_auto_approve_delegation(token_id, payload.auto_approve_delegation)
     if record is None:
         raise HTTPException(404, "対象のトークンが見つかりません。")
     return record
@@ -825,6 +894,26 @@ def _close_turn_after_error(request_id: str) -> None:
         pass
 
 
+def _delegation_auto_approved(
+    record: dict[str, Any],
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> bool:
+    """Whether this call skips the approval stop (#608).
+
+    Only ``delegate_coding_task`` in development mode, and only for a
+    token an admin flagged with ``auto_approve_delegation``. Research
+    mode keeps the approval stop — the owner's decision covers starting
+    development work, whose results are reviewed at
+    ``ready_for_review`` — as does every other Tool.
+    """
+    return (
+        tool_name == "delegate_coding_task"
+        and not arguments.get("research")
+        and bool(record.get("auto_approve_delegation"))
+    )
+
+
 def _run_tool(
     record: dict[str, Any],
     tool_name: str,
@@ -897,7 +986,29 @@ def _run_tool(
                 "function": {"name": tool_name, "arguments": store.encode(validated)},
             }
             used = [{"name": tool_name, "arguments": store.encode(validated)}]
-            if tools.requires_confirmation(tool_name) and tool_name not in AUTO_APPROVED_TOOLS:
+            auto_approved = False
+            if tools.requires_confirmation(tool_name) and _delegation_auto_approved(record, tool_name, validated):
+                # Auto-approval (#608): no proposal is created, but the
+                # re-validation approval consumption performs — live
+                # token, Tool scope, repository allowlist, against a
+                # fresh record — still runs before anything is queued.
+                # A block here closes the Turn as failed, exactly like
+                # a blocked approval consumption.
+                blocked = approval_block_reason(record["id"], tool_name, validated)
+                if blocked is not None:
+                    store.finish(
+                        request_id,
+                        {"reply": "", "used_tools": used, "error": blocked},
+                        status="failed",
+                    )
+                    return 422, {
+                        "status": "failed",
+                        "request_id": request_id,
+                        "thread_id": thread_id,
+                        "result": {"error": blocked},
+                    }
+                auto_approved = True
+            if tools.requires_confirmation(tool_name) and not auto_approved:
                 approval_id = store.propose(request_id, call, validated)
                 raw = store.encode(
                     {
@@ -952,7 +1063,10 @@ def _run_tool(
         )
         if failed:
             return 422, {"status": "failed", "request_id": request_id, "thread_id": thread_id, "result": value}
-        return 200, {"status": "completed", "request_id": request_id, "thread_id": thread_id, "result": value}
+        body = {"status": "completed", "request_id": request_id, "thread_id": thread_id, "result": value}
+        if auto_approved:
+            body["auto_approved"] = True
+        return 200, body
     except Exception:
         _close_turn_after_error(request_id)
         raise
@@ -1061,6 +1175,10 @@ def call_tool_as_agent(tool_name: str, payload: AgentToolCall, request: Request)
         status, body = request_tool_call(record, tool_name, payload.arguments())
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from None
+    if body.get("auto_approved"):
+        # Mark auto-approved starts in the audit trail so they can be
+        # told apart from user-approved (202) delegations afterwards.
+        request.state.agent_audit_detail = f"tool={tool_name} auto_approved"
     return JSONResponse(body, status_code=status)
 
 
@@ -1107,6 +1225,7 @@ def list_tools_as_agent(request: Request):
     return {
         "tools": entries,
         "allowed_repositories": record.get("allowed_repositories") or [],
+        "auto_approve_delegation": bool(record.get("auto_approve_delegation")),
     }
 
 

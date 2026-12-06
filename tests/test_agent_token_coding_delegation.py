@@ -86,8 +86,8 @@ def development_quota(monkeypatch):
     monkeypatch.setattr(development_models, "usage", lambda: quota)
 
 
-def issue(client, scopes, agent_name="muse", repositories=None):
-    payload = {"agent_name": agent_name, "scopes": list(scopes)}
+def issue(client, scopes, agent_name="muse", repositories=None, auto_approve=False):
+    payload = {"agent_name": agent_name, "scopes": list(scopes), "auto_approve_delegation": auto_approve}
     if repositories is not None:
         payload["allowed_repositories"] = [str(path) for path in repositories]
     response = client.post("/api/setup/agent-tokens", json=payload)
@@ -222,10 +222,10 @@ def test_delegate_blocked_for_unlisted_repository(client, repositories):
 
 
 def test_delegate_is_auto_approved_and_returns_job_handles(client, repositories, monkeypatch):
-    """#610: an external agent's delegation queues at once (no owner gate)
-    and the response carries the handles the agent polls with."""
+    """#608/#610: a flagged token's delegation queues at once (no owner
+    gate) and the response carries the handles the agent polls with."""
     root_a, _ = repositories
-    created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a], auto_approve=True)
     run = Mock(side_effect=AssertionError("agent Turn must not continue with brain.run"))
     monkeypatch.setattr("backend.brain.run", run)
 
@@ -256,7 +256,7 @@ def test_delegate_is_auto_approved_and_returns_job_handles(client, repositories,
 
 def test_each_delegation_gets_its_own_develop_thread(client, repositories):
     root_a, root_b = repositories
-    created = issue(client, ["*:read", "coding:write"], repositories=[root_a, root_b])
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a, root_b], auto_approve=True)
     token = created["token"]
     first = call(client, token, "delegate_coding_task", delegate_args(root_a, goal="件A")).json()
     second = call(client, token, "delegate_coding_task", delegate_args(root_a, goal="件B")).json()
@@ -317,9 +317,31 @@ def test_pending_delegate_approval_blocked_after_allowlist_removed(client, repos
 # --- Proposal path -------------------------------------------------------
 
 
+def test_propose_development_job_without_flag_waits_for_owner_in_a_new_thread(client, repositories, development_quota):
+    root_a, _ = repositories
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
+    body = call(client, created["token"], "propose_development_job", {"repository": str(root_a), "goal": "調べて"}).json()
+    assert body["result"]["status"] == "proposed"
+    assert body["job_id"] == body["result"]["job_id"]
+    assert body["dev_thread_id"] and not body["dev_thread_id"].startswith("agent-token-")
+
+
+def test_unflagged_delegate_still_stops_at_approval_then_opens_its_own_thread(client, repositories):
+    root_a, _ = repositories
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
+    response = call(client, created["token"], "delegate_coding_task", delegate_args(root_a))
+    assert response.status_code == 202
+    assert job_rows() == []
+    conversation_api.decide(response.json()["approval_id"], True)
+    rows = job_rows()
+    assert len(rows) == 1 and rows[0]["status"] == "queued"
+    thread_id = jobs.get(rows[0]["id"])["thread_id"]
+    assert thread_id and not thread_id.startswith("agent-token-")
+
+
 def test_propose_development_job_via_token_queues_in_a_new_thread(client, repositories, development_quota):
     root_a, root_b = repositories
-    created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a], auto_approve=True)
     token = created["token"]
 
     first = call(client, token, "propose_development_job", {"repository": str(root_a), "goal": "現状を調査して"})
