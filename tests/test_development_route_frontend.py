@@ -154,3 +154,19 @@ def test_develop_thread_composer_syncs_auto_continuation_and_preserves_manual_ov
     assert 'form.elements.model_key?.addEventListener("change"' in script
     assert 'form.elements.effort?.addEventListener("change"' in script
     assert "syncThreadComposerDefaults(data, threadChanged);" in script
+
+
+def test_develop_scroll_position_targets_top_for_home_repo_and_composer_for_thread():
+    script = read("development.js")
+    assert "function scrollToThreadComposer()" in script
+    assert "function scrollViewToDefaultPosition(view = currentView)" in script
+    assert "if (!panel || panel.hidden) return;" in script
+    assert 'window.scrollTo({ top: 0, left: 0, behavior: "instant" });' in script
+    assert 'compose.scrollIntoView({ behavior: "instant", block: "end" });' in script
+    assert "if ((prevView !== \"thread\" || threadChanged) && !wasJustSubmitted)" in script
+    assert 'scrollViewToDefaultPosition("thread");' in script
+    assert "if (!hasLinkedThread) scrollViewToDefaultPosition(currentView);" in script
+
+    css = read("development.css")
+    assert "#development-thread-compose" in css
+    assert "scroll-margin-bottom:" in css

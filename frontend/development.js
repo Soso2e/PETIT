@@ -608,6 +608,30 @@
     }
   }
 
+  function scrollToThreadComposer() {
+    const compose = $("development-thread-compose");
+    if (!compose || compose.offsetParent === null) {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      return;
+    }
+    const marginBottom = Number.parseFloat(window.getComputedStyle(compose).scrollMarginBottom) || 0;
+    const composeBottomDoc = compose.getBoundingClientRect().bottom + window.scrollY;
+    if (composeBottomDoc <= window.innerHeight - marginBottom) {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      return;
+    }
+    compose.scrollIntoView({ behavior: "instant", block: "end" });
+  }
+
+  function scrollViewToDefaultPosition(view = currentView) {
+    if (!panel || panel.hidden) return;
+    if (view === "thread") {
+      scrollToThreadComposer();
+      return;
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }
+
   function show(view) {
     const prevView = currentView;
     currentView = view;
@@ -624,6 +648,7 @@
         if (form.elements.model_key) form.elements.model_key.value = "auto";
         if (form.elements.effort) form.elements.effort.value = "medium";
       }
+      scrollViewToDefaultPosition(view);
     }
   }
 
@@ -1405,7 +1430,9 @@
 
   async function openThread(id) {
     const reqSeq = ++threadRequestSeq;
+    const prevView = currentView;
     const threadChanged = currentThread?.thread_id !== id;
+    const wasJustSubmitted = justSubmittedThreadId === id;
     try {
       const data = await api("/threads/" + encodeURIComponent(id));
       if (reqSeq !== threadRequestSeq) return;
@@ -1432,6 +1459,9 @@
       select.replaceChildren();
       for (const root of repositories.filter((item) => !item.error)) {
         select.add(new Option(root.name + " (" + root.path + ")", root.path));
+      }
+      if ((prevView !== "thread" || threadChanged) && !wasJustSubmitted) {
+        scrollViewToDefaultPosition("thread");
       }
     } catch (error) {
       if (reqSeq === threadRequestSeq) report(error.message);
@@ -1777,7 +1807,12 @@
   });
   legacy.addEventListener("toggle", () => { if (legacy.open) void refreshJobs(); });
   window.addEventListener("petit:area-change", (event) => {
-    if (event.detail?.area === "development") { refresh(); openLinkedThread(); }
+    if (event.detail?.area === "development") {
+      const hasLinkedThread = new URL(window.location.href).searchParams.has("dev_thread");
+      refresh();
+      openLinkedThread();
+      if (!hasLinkedThread) scrollViewToDefaultPosition(currentView);
+    }
   });
   setInterval(() => {
     if (document.hidden || panel.hidden) return;
