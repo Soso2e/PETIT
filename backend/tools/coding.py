@@ -38,6 +38,17 @@ def add_coding_repository(path: str):
     return {"registered": True, "already_registered": False, "path": resolved, "repositories": jobs.roots()}
 
 
+def _is_agent_thread(thread_id) -> bool:
+    """True on an external-agent token's internal Thread (#610).
+
+    Keyed on the Thread id rather than the request source: an approval
+    consumed later runs the Tool under a re-bound context whose source
+    is not ``agent_token``.
+    """
+    from .. import agent_tokens
+    return agent_tokens.thread_token_id(thread_id) is not None
+
+
 @tool(name="propose_development_job",
       description="開発・コード修正・リポジトリ調査・PCファイル作業の依頼を開発ジョブとして登録する（Webでは開始確認待ち、Discordでは即座にバックグラウンド実行キューへ入り会話はブロックしない）。goal には利用者の依頼を原文のまま入れ、会話の文脈がないと分からない対象や前提だけを補う。利用者が言っていない制約・手順・完了条件は足さない（進め方はCLIが決める）。repository には登録名か登録済みの絶対パスを指定する。対象の登録名が「現在状況」の開発対象に出ていればそのまま使い、出ていない・どれか分からない場合だけ先に list_coding_repositories で確認する。全PCが意図された場合は repository を空文字にする。軽量な読み取り調査だけ lightweight を true にする。既存の開発スレッドの続き（同じ作業場所・ブランチ・CLIセッションを引き継ぐ場合）は dev_thread_id にその開発スレッドIDを指定する。新規で始める場合は dev_thread_id を省略する。",
       parameters={"type": "object", "properties": {
@@ -57,12 +68,23 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
         raise ValueError("管理者の通常会話で開発ジョブを提案できます。")
     if not request_id or not thread_id:
         raise ValueError("request_id_required")
-    is_discord = request_context.current_source() == "discord"
+    source = request_context.current_source()
+    is_discord = source == "discord"
+    # External agent tokens (#610) always get their own new Develop
+    # thread. A token an admin flagged for delegation auto-approval (#608)
+    # queues the job at once (like Discord); otherwise it waits for the
+    # owner's start as before.
+    is_agent = _is_agent_thread(thread_id)
+    if is_agent:
+        from .. import agent_tokens
+        direct = agent_tokens.thread_auto_approves_delegation(thread_id)
+    else:
+        direct = is_discord
     clean_dev_thread = str(dev_thread_id or "").strip()
     if clean_dev_thread:
         development_threads.verify(clean_dev_thread, repository)
         target_thread_id = clean_dev_thread
-    elif is_discord:
+    elif is_discord or is_agent:
         root = jobs.require_repository(repository) if repository else None
         target_thread_id = development_threads.create(
             repository=str(root) if root else "",
@@ -79,7 +101,7 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
             "conversation_thread_id": str(thread_id),
         }
     job = jobs.create_development("chat:" + request_id, repository, goal, model_key, effort, lightweight,
-                                  direct=is_discord, thread_id=target_thread_id, turn_id=request_id,
+                                  direct=direct, thread_id=target_thread_id, turn_id=request_id,
                                   discord_target=discord_target)
     return {
         "job_id": job["id"],
@@ -87,24 +109,37 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
         "repository": job["repository"],
         "status": job["status"],
         "selection": job["selection"],
-        "direct": is_discord,
-        "queued_async": is_discord,
+        "direct": direct,
+        "queued_async": direct,
     }
 
 
-@tool(name="delegate_coding_task", description="明示された開発依頼をCodex CLIかAntigravity CLIの別タスクへ渡す。確認画面で対象repository・目的・providerを確認する。元フォルダは変更せず開始時HEADのコピーで実装し、進捗は開発タスク画面で確認する。Push/PR/merge/任意Shellはしない。research=true の場合は調査専用（読み取り専用・ブランチなし）になり、結果の要約だけを回収する。",
+@tool(name="delegate_coding_task", description="明示された開発依頼を指定のCLI（codex / antigravity_cli / claude_code）の開発ジョブへ渡す。開発モードは登録リポジトリを作業場所として現在のブランチで編集・ローカルcommitし、進捗と差分は開発タスク画面で確認する。Push/PR/merge はしない。research=true の場合は調査専用（隔離クローン・読み取り専用・ブランチなし）になり、結果の要約だけを回収する。既存の開発スレッドの続きにする場合だけ dev_thread_id を指定する。",
       parameters={"type": "object", "properties": {"repository": {"type": "string"}, "goal": {"type": "string"},
           "provider": {"type": "string", "enum": ["codex", "antigravity_cli", "claude_code"]}, "base_commit": {"type": "string"}, "task_id": {"type": "integer"}, "project_id": {"type": "string"},
-          "research": {"type": "boolean", "description": "調査専用モード（読み取り専用・ブランチなし・結果のみ回収）にする場合は true。既定は開発モード。"}},
+          "research": {"type": "boolean", "description": "調査専用モード（読み取り専用・ブランチなし・結果のみ回収）にする場合は true。既定は開発モード。"},
+          "dev_thread_id": {"type": "string", "maxLength": 200, "description": "既存の開発スレッドの続きにする場合の開発スレッドID。新規なら省略する。"}},
           "required": ["repository", "goal", "provider", "base_commit"], "additionalProperties": False}, requires_confirmation=True)
-def delegate_coding_task(repository: str, goal: str, provider: str, base_commit: str, task_id: int | None = None, project_id: str | None = None, research: bool = False):
+def delegate_coding_task(repository: str, goal: str, provider: str, base_commit: str, task_id: int | None = None, project_id: str | None = None, research: bool = False,
+                         dev_thread_id: str | None = None):
+    from .. import development_threads
     if request_context.local_only():
         raise ValueError("ローカル専用Threadから外部CLIへ開発依頼を送信しません。")
     request_id, thread_id = request_context.current_ids()
     if not request_id:raise ValueError("request_id_required")
-    return jobs.create("coding:" + request_id, repository, goal, provider, approved=True,
-                       task_id=task_id, project_id=project_id, base_commit=base_commit,
-                       thread_id=thread_id, turn_id=request_id, research=research)
+    clean_dev_thread = str(dev_thread_id or "").strip()
+    if clean_dev_thread:
+        development_threads.verify(clean_dev_thread, repository)
+        thread_id = clean_dev_thread
+    elif _is_agent_thread(thread_id):
+        # External agents get a fresh Develop thread per delegation (#610),
+        # so unrelated requests never share a checkout or CLI session.
+        root = jobs.require_repository(repository)
+        thread_id = development_threads.create(repository=str(root), title=goal.strip()[:120])["thread_id"]
+    created = jobs.create("coding:" + request_id, repository, goal, provider, approved=True,
+                          task_id=task_id, project_id=project_id, base_commit=base_commit,
+                          thread_id=thread_id, turn_id=request_id, research=research)
+    return {**created, "dev_thread_id": thread_id}
 
 
 @tool(name="get_coding_task_status", description="開発CLIのジョブIDまたは開発スレッドID（dev_thread_id）から、状態・変更・静的チェックと結果を取得する。",

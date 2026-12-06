@@ -1,6 +1,6 @@
 # 外部エージェント向けトークン認証
 
-> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放、第6段階＝ディスプレイ復帰の開放を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)・[#606](https://github.com/Soso2e/PETIT/issues/606)
+> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放、第6段階＝ディスプレイ復帰の開放、第7段階＝委任の自動承認・依頼ごとの開発スレッドを実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)・[#606](https://github.com/Soso2e/PETIT/issues/606)・[#610](https://github.com/Soso2e/PETIT/issues/610)・[#608](https://github.com/Soso2e/PETIT/issues/608)
 >
 > 実装: `backend/agent_tokens.py`（保存・スコープ・監査・管理API・Tool呼び出しアダプタ）と `backend/setup_api.py` のミドルウェア（認証分岐）と依存ヘルパー。
 
@@ -119,7 +119,7 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 
 ### スキーマ参照（第4段階）
 
-- `GET /api/agent/tools`: 呼び出しトークンのスコープがカバーするホワイトリスト内Toolだけについて、`{name, description, parameters, scope}` を返す。あわせて、そのトークンの `allowed_repositories`（後述）も返す。ホワイトリスト外のToolは存在自体を返さない。認証は「何らかの読み取りスコープを持つ有効なトークン」で、応答は常に呼び出し元トークンの権限範囲に絞られる。
+- `GET /api/agent/tools`: 呼び出しトークンのスコープがカバーするホワイトリスト内Toolだけについて、`{name, description, parameters, scope}` を返す。あわせて、そのトークンの `allowed_repositories`（後述）と `auto_approve_delegation`（後述）も返す。ホワイトリスト外のToolは存在自体を返さない。認証は「何らかの読み取りスコープを持つ有効なトークン」で、応答は常に呼び出し元トークンの権限範囲に絞られる。
 - 外部エージェントは委任系Toolの引数を推測せず、この経路で確定仕様を取得してから呼ぶ。
 
 ### CLI委任（第4段階）
@@ -128,8 +128,12 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 
 | 経路 | 形 | ユーザーゲート |
 | --- | --- | --- |
-| `propose_development_job`（提案経路・デフォルト） | ジョブを `proposed`（開始確認待ち）で登録する | ユーザーが開発画面で開始する |
-| `delegate_coding_task`（即時委任経路） | provider と base_commit を明示して直接委任する | PETIT の承認（`requires_confirmation`）で止まり、承認後に即キュー入り |
+| `propose_development_job`（提案経路・デフォルト） | ジョブを `proposed`（開始確認待ち）で登録する。`auto_approve_delegation` フラグ付きトークンは即 `queued`（#610） | ユーザーが開発画面で開始する（フラグ付きトークンはなし） |
+| `delegate_coding_task`（即時委任経路） | provider と base_commit を明示して直接委任する | PETIT の承認（`requires_confirmation`）で止まり、承認後に即キュー入り。ただし `auto_approve_delegation` フラグ付きトークンの開発モードは承認待ちなし（後述） |
+
+**開発スレッド（#610）**: 外部トークンからの委任は、依頼ごとに新しい開発スレッド（Develop タブに出る）を作る。続きにしたい場合だけ `dev_thread_id` を指定すると、同じ作業場所・CLIセッションを引き継ぐ（スレッドの対象リポジトリと `repository` が違えば拒否）。対象は許可リスト内のリポジトリ・開発フォルダから `repository` で選ぶ。既存スレッドは `GET /api/coding/threads`（`coding:read`）で探せる。
+
+**応答（#610）**: 委任系の Tool 呼び出しが実行まで進んだ場合（200）、トップレベルに `job_id` と `dev_thread_id` を返す（`result` にも同じ値がある）。外部エージェントは `GET /api/coding/jobs/{job_id}` をポーリングし、`status` が `completed`（調査）/ `ready_for_review`・`checks_failed`（開発）/ `failed`・`cancelled` になったら `summary` などを回収する。完了の push 通知（Webhook）は無い。承認待ち（202）になった `delegate_coding_task` は、承認後に `GET /api/turns/{request_id}` の `effects[].result` に `job_id` が入る。
 
 `delegate_coding_task` は公開 catalog（`brain.PUBLIC_TOOLS`）の外にあるため、アダプタはホワイトリスト内Toolに限り Tool Registry のスキーマで検証するフォールバックを持つ（公開 catalog 自体は変更していない）。実行は従来どおり registry dispatch + effect receipt。
 
@@ -157,6 +161,7 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 | `task_id` | integer | 紐付けるタスク（任意） |
 | `project_id` | string | 紐付けるプロジェクト（任意） |
 | `research` | boolean | 調査モード（後述）。既定 false |
+| `dev_thread_id` | string | 既存の開発スレッドの続きにする場合のみ（#610）。省略で新規スレッド |
 
 結果の取得は従来の読み取り経路のまま: `GET /api/coding/jobs` / `GET /api/coding/jobs/{id}`（`coding:read`）で summary / checks / tests / branch が読める。リポジトリ・provider・モデルの一覧は `GET /api/coding/config`（`coding:read`）。
 
@@ -167,10 +172,18 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 - 検証は2時点で実施する: (1) Tool 呼び出し時 — `repository` を解決して照合し、不一致・未登録・未指定は **Turn も承認待ちも作らずに** 400 で拒否。(2) 承認消費時 — `approval_block_reason` が承認時点の許可リストで再検証し、提案後に外れていたら承認済みでも実行しない。
 - `add_coding_repository`（フォルダ登録）は許可リストを広げない。登録だけでは委任できず、委任には管理者による許可リスト追加が別途必要。
 
+### 委任の自動承認（第7段階）
+
+- トークン属性 `auto_approve_delegation`（真偽値、既定 false）が有効なトークンからの `delegate_coding_task` は、**開発モードに限り**承認待ちを作らずにそのままキュー入りする。根拠は、委任が開始時HEADの隔離コピーで作業し Push / PR / merge をせず、レビューが `ready_for_review` 段階にあるため、開始前の承認ゲートは不要というユーザーの決定。応答は通常の実行結果（200 `completed`）に `auto_approved: true` が付く。
+- **research モードは対象外**（フラグ有効でも従来通り承認待ち）。他の確認付きToolも従来通りで、承認フロー全般は無効化しない。`propose_development_job` は同じフラグで開始待ち（`proposed`）を省き即 `queued` になる（#610）。
+- **再検証は飛ばさない**: 承認待ちを挟まない代わりに、承認消費時に行っていた再検証（`approval_block_reason`: トークンの有効性・対象Toolのスコープ・許可リスト照合）を、DBから読み直した最新のレコードで**キュー入りの前に**実施する。ブロックされた場合は実行せず Turn を `failed` で閉じる（承認消費時のブロックと同じ扱い）。呼び出し時点の検証（スコープ判定・許可リスト照合）も従来通りで、二重の防御は変えない。
+- **設定は管理APIのみ**: `PATCH /api/setup/agent-tokens/{id}/auto-approve-delegation`（発行時の指定も可、再発行時は引き継ぐ）。許可リストと同じく、トークン保持者自身が自分のトークンに付与する経路は無い（権限昇格になるため）。
+- **監査**: 自動承認で開始した呼び出しは detail が `tool=delegate_coding_task auto_approved` になり、通常承認（202）と後から区別できる。
+
 ### 調査モード（research）
 
 - `delegate_coding_task` の `research=true` で作るジョブは調査専用: 開始時HEADの隔離クローンで作業し、**ブランチを作成しない**（元リポジトリは無変更）。CLI への指示には「調査専用・ファイル変更禁止・結果報告のみ」を明示する。静的チェックは実行せず、終了ステータスは `completed` で、回収するのは summary のみ（レビュー待ちにしない）。
-- 開発モード（`research=false`）は現行どおり: 専用コピー + `fix/petit-*` ブランチで実装し、チェック後に `ready_for_review` でユーザーのレビューを通す。レビュー仕様は変更していない。
+- 開発モード（`research=false`）は Develop の現行方式（ダイレクト作業方式、#456）で動く: **登録リポジトリそのものを作業場所とし、現在のブランチ上で**編集・ローカルcommitする（外部トークン経由のジョブは開発スレッドに紐づくため、専用コピーや `fix/petit-*` ブランチは作らない。#610 の調査で確認）。チェック後に `ready_for_review` になり、差分は Develop で確認できる。Push/PR/merge はしない。レビュー仕様は変更していない。
 
 ### 会話経路の制約（conversations:write）
 
@@ -221,16 +234,17 @@ PC は起きているのにディスプレイだけが落ちていると、外�
 
 - `agent_token_audit` テーブルに、エージェント名・メソッド・パス（クエリ文字列は除く）・必要スコープ・結果ステータス・時刻・detail（Tool呼び出し時は `tool=<名前>`）を記録する。リクエスト本文・トークン・秘密値は記録しない。
 - 拒否（403）と承認待ち（202）も記録する。通過リクエストは `last_used_at` も更新する。
-- ハンドラが理由を残す場合は detail が具体的になる。例: Core再起動のジョブガードによる拒否（409）は `core_restart blocked queued=N running=M`。ミドルウェアは `request.state` に置かれた detail を既定値より優先する（ハンドラ側の上書きはこの用途だけ）。
+- ハンドラが理由を残す場合は detail が具体的になる。例: Core再起動のジョブガードによる拒否（409）は `core_restart blocked queued=N running=M`、自動承認で開始した委任（200）は `tool=delegate_coding_task auto_approved`。ミドルウェアは `request.state` に置かれた detail を既定値より優先する（ハンドラ側の上書きはこの用途だけ）。
 
 ## 管理API（管理者セッション必須、同一オリジン検査あり）
 
 | メソッド | パス | 内容 |
 | --- | --- | --- |
-| POST | `/api/setup/agent-tokens` | 発行。body: `{agent_name, scopes, allowed_repositories?}`。平文トークンを含む応答はこの1回だけ |
+| POST | `/api/setup/agent-tokens` | 発行。body: `{agent_name, scopes, allowed_repositories?, auto_approve_delegation?}`。平文トークンを含む応答はこの1回だけ |
 | GET | `/api/setup/agent-tokens` | 一覧（ハッシュ・平文は返さない） |
 | PATCH | `/api/setup/agent-tokens/{id}/repositories` | リポジトリ許可リストの差し替え。body: `{allowed_repositories}`（登録名・パス可、解決済みルートで保存） |
 | PATCH | `/api/setup/agent-tokens/{id}/scopes` | スコープの差し替え（トークン値は不変）。body: `{scopes}`（全量。検証は発行時と同じ） |
+| PATCH | `/api/setup/agent-tokens/{id}/auto-approve-delegation` | 委任の自動承認フラグの設定・解除。body: `{auto_approve_delegation}`（真偽値） |
 | POST | `/api/setup/agent-tokens/{id}/revoke` | 失効 |
 | POST | `/api/setup/agent-tokens/{id}/reissue` | 再発行（旧トークン失効＋新トークンを1回だけ返す。スコープと許可リストは引き継ぐ） |
 | GET | `/api/setup/agent-tokens/audit?agent_name=&limit=` | 監査ログ閲覧 |
@@ -245,7 +259,9 @@ UIは未実装。管理はこのAPI（と将来の設定画面）で行う。
 4. **CLI委任の開通**: 実装済み（#602、本書）。委任系2経路＋許可リスト＋スキーマ参照＋調査モード。デプロイ後に実機で delegate→結果取得を通しで確認する。
 5. **Core再起動の開放**: 実装済み（#604、本書）。ピンポイントスコープ `core:restart`＋実行中ジョブガード＋スコープの値据え置き差し替え（PATCH .../scopes）。デプロイ後に実機で、許可リスト登録済みトークンへのスコープ追加と再起動を通しで確認する。
 6. **ディスプレイ復帰の開放**: 実装済み（#606、本書）。ピンポイントスコープ `display:wake`＋SendInput 微移動による復帰＋状態の区別情報。あわせてコーディングジョブ実行中だけのスリープ/画面オフ抑止。デプロイ後に実機で、画面を落とした状態からトークン経由で復帰できることと、ジョブ実行中にスリープへ移行しないことを確認する。
-7. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
+7. **委任の自動承認**: 実装済み（#608、本書）。トークン単位フラグ `auto_approve_delegation`（管理APIのみ設定）で、開発モードの `delegate_coding_task` だけ承認待ちを挟まずキュー入りする。再検証（承認消費時と同一）と監査の自動承認マークは維持。デプロイ後に、管理APIで Muse トークンへフラグを設定し、保留中の委任を投げ直して実機で確認する。
+8. **依頼ごとの開発スレッドと job_id 返却**: 実装済み（#610、本書）。委任ごとに新しい開発スレッド（`dev_thread_id` で継続可）、応答に `job_id` / `dev_thread_id`、`propose_development_job` も自動承認フラグに従う。
+9. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
 
 ## runtime-flows.md との関係
 

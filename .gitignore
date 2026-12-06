@@ -19,6 +19,7 @@ storage/AI_Daily/
 storage/AI_Memory/
 storage/audit/
 storage/attachments/
+storage/discord_outbox/
 storage/vision-ui/
 
 # OS / editor

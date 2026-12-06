@@ -40,6 +40,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "app.db")
     monkeypatch.setattr("backend.chroma_client.add", Mock())
     monkeypatch.setattr("backend.chroma_client.sync_structured_data", Mock())
+    # Jobs need a "connected" CLI; do not depend on one being installed here.
+    monkeypatch.setattr("backend.codex_brain.executable", lambda: "synthetic-codex")
     setup_api._attempts.clear()
     settings._sessions.clear()
     db.init_db()
