@@ -44,6 +44,18 @@ Stage 4 (#602) opens CLI delegation (development / research jobs):
   whitelisted Tools its scopes cover, plus its own allowlist;
 - ``delegate_coding_task`` gains a research mode (read-only, no branch,
   summary only) alongside the existing development mode.
+
+Stage 5 (#604) opens exactly one setup operation — Core restart:
+
+- ``POST /api/agent/core/restart`` requires the pinpoint scope
+  ``core:restart`` (no other setup path opens; ``system:write``-style
+  generic scopes do not exist). It reuses the admin restart mechanism
+  (``core_restart.requested``) unchanged, but refuses with 409 while a
+  coding job occupies the execution system (``queued`` / ``running``),
+  because a restart interrupts running jobs without re-running them;
+- admins can replace a token's scopes in place
+  (``PATCH /api/setup/agent-tokens/{id}/scopes``) so a new scope never
+  forces a reissue (rotation of the token value) on its own.
 """
 from __future__ import annotations
 
@@ -96,6 +108,17 @@ WRITE_SCOPES = {
 TASK_CREATE_PATH = "/api/agent/tasks"
 TOOLS_PATH_PREFIX = "/api/agent/tools/"
 TOOLS_LIST_PATH = "/api/agent/tools"
+CORE_RESTART_PATH = "/api/agent/core/restart"
+
+# Pinpoint scopes: a single named operation that is neither a resource
+# read nor one of the stage 3 write surfaces. ``core:restart`` (#604)
+# opens Core restart — and nothing else — to a token; the rest of
+# ``/api/setup/*`` stays admin-only. Generic names such as
+# ``system:write`` are deliberately not offered: the scope name itself
+# states the one operation it grants.
+PINPOINT_SCOPES = {
+    "core:restart",
+}
 
 # Tools that hand work to a local CLI on a repository. Calling one needs
 # ``coding:write`` *and* a repository inside the token's per-agent
@@ -214,15 +237,16 @@ def _hash(token: str) -> str:
 def validate_scopes(scopes: list[str]) -> list[str]:
     """Normalise and validate scopes for issuance.
 
-    Accepted: ``resource:read`` for a known resource, ``*:read``, and the
-    write scopes in ``WRITE_SCOPES``. Anything else (including ``*:*`` and
+    Accepted: ``resource:read`` for a known resource, ``*:read``, the
+    write scopes in ``WRITE_SCOPES``, and the pinpoint scopes in
+    ``PINPOINT_SCOPES``. Anything else (including ``*:*`` and
     ``*:write``) is rejected so the write boundary cannot be widened by
     configuration, and an "everything" token must enumerate its scopes.
     """
     cleaned: list[str] = []
     for raw in scopes:
         scope = str(raw or "").strip().lower()
-        if scope == "*:read" or scope in WRITE_SCOPES:
+        if scope == "*:read" or scope in WRITE_SCOPES or scope in PINPOINT_SCOPES:
             cleaned.append(scope)
             continue
         resource, sep, action = scope.partition(":")
@@ -273,6 +297,8 @@ def required_scope_for(method: str, path: str) -> str | None:
         return required_scope(path)
     if method == "POST" and path == TASK_CREATE_PATH:
         return "tasks:write"
+    if method == "POST" and path == CORE_RESTART_PATH:
+        return "core:restart"
     if method == "POST" and path.startswith(TOOLS_PATH_PREFIX):
         tool = path[len(TOOLS_PATH_PREFIX):]
         if tool and "/" not in tool:
@@ -299,6 +325,8 @@ def audit_detail_for(method: str, path: str) -> str | None:
             return f"tool={tool}"
     if method == "POST" and path == TASK_CREATE_PATH:
         return "tool=create_task"
+    if method == "POST" and path == CORE_RESTART_PATH:
+        return "core_restart"
     return None
 
 
@@ -432,6 +460,27 @@ def set_allowed_repositories(token_id: int, repositories: list[str]) -> dict[str
     with db.get_connection() as conn:
         cursor = conn.execute(
             "UPDATE agent_tokens SET allowed_repositories=? WHERE id=?",
+            (json.dumps(cleaned), int(token_id)),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (int(token_id),)).fetchone()
+    return _public(row)
+
+
+def set_scopes(token_id: int, scopes: list[str]) -> dict[str, Any] | None:
+    """Replace one token's scopes in place (admin operation, #604).
+
+    The token value (hash) is untouched, so a scope added later — e.g.
+    ``core:restart`` — takes effect for the already-registered plaintext
+    without a reissue. Validation is the issuance one, so this endpoint
+    cannot widen the boundary either (``*:write`` stays ungrantable).
+    """
+    ensure_schema()
+    cleaned = validate_scopes(scopes)
+    with db.get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE agent_tokens SET scopes=? WHERE id=?",
             (json.dumps(cleaned), int(token_id)),
         )
         if cursor.rowcount == 0:
@@ -604,6 +653,12 @@ class RepositoriesUpdate(BaseModel):
     allowed_repositories: list[str] = Field(max_length=20)
 
 
+class ScopesUpdate(BaseModel):
+    # Full replacement, mirroring the repositories PATCH: the admin
+    # sends the token's complete scope list, validated as at issuance.
+    scopes: list[str] = Field(min_length=1, max_length=40)
+
+
 @router.post("", status_code=201, dependencies=[Depends(_admin)])
 def issue(payload: TokenCreate):
     try:
@@ -621,6 +676,17 @@ def update_repositories(token_id: int, payload: RepositoriesUpdate):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     record = set_allowed_repositories(token_id, repositories)
+    if record is None:
+        raise HTTPException(404, "対象のトークンが見つかりません。")
+    return record
+
+
+@router.patch("/{token_id}/scopes", dependencies=[Depends(_admin)])
+def update_scopes(token_id: int, payload: ScopesUpdate):
+    try:
+        record = set_scopes(token_id, payload.scopes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     if record is None:
         raise HTTPException(404, "対象のトークンが見つかりません。")
     return record
@@ -1000,4 +1066,51 @@ def list_tools_as_agent(request: Request):
     return {
         "tools": entries,
         "allowed_repositories": record.get("allowed_repositories") or [],
+    }
+
+
+# --- Core restart for external agents (#604, stage 5) ---
+
+
+@agent_router.post("/core/restart", status_code=202)
+def restart_core_as_agent(request: Request):
+    """Ask the managed launcher to restart Core, for a scoped token.
+
+    This is the one setup operation opened to tokens, under the
+    pinpoint scope ``core:restart``. It reuses the admin mechanism
+    unchanged — setting ``core_restart.requested`` is all the admin
+    endpoint does too — but adds one guard the admin UI gets from the
+    human watching the screen: while a coding job occupies the
+    execution system the restart is refused, because ``coding_jobs``
+    recovery marks running jobs ``interrupted`` and never re-runs them.
+
+    The admin endpoint's ``instance`` check is not carried over: it
+    protects against stale browser pages, while a token's request is
+    addressed to the very Core answering it.
+    """
+    from . import coding_jobs, core_restart
+
+    _agent_record(request, "core:restart")
+    if not core_restart.managed:
+        raise HTTPException(409, "再起動対応のランチャーでPETIT Coreを起動してください。")
+    counts = coding_jobs.active_execution_counts()
+    if counts["queued"] + counts["running"] > 0:
+        # The middleware audit picks this detail up from request.state,
+        # so the refusal — and why — is on the token's audit record.
+        request.state.agent_audit_detail = (
+            f"core_restart blocked queued={counts['queued']} running={counts['running']}"
+        )
+        raise HTTPException(
+            409,
+            "実行中の開発ジョブがあるため再起動できません"
+            f"（queued: {counts['queued']}件 / running: {counts['running']}件）。"
+            "ジョブの完了を待ってから再実行してください。",
+        )
+    core_restart.requested.set()
+    return {
+        "managed": True,
+        "instance": core_restart.instance,
+        "mode": "development" if core_restart.development_mode else "normal",
+        "restarting": True,
+        "active_coding_jobs": counts,
     }
