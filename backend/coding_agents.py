@@ -7,6 +7,9 @@ import time
 
 from . import antigravity_cli, antigravity_cli_brain, claude_code_brain, codex_brain, coding_stream, config
 
+_CLI_INPUT_BUDGET_BYTES = 490_000
+_TOOL_EXCERPT_CHARS = 400
+
 CATALOG = [{"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
     for name, description, schema in [
         ("list_files", "List source files in this job's isolated repository copy.",
@@ -345,6 +348,69 @@ def _describe_tool_result(name, raw):
     return f"{name}: 完了"
 
 
+def _compact_tool_content(raw: str, *, excerpt_chars: int = _TOOL_EXCERPT_CHARS) -> str:
+    """Summarize an older tool result while keeping essential metadata like sha256."""
+    original_bytes = len(raw.encode("utf-8"))
+    summary: dict = {"compressed": True, "original_bytes": original_bytes}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        if parsed.get("sha256"):
+            summary["sha256"] = parsed["sha256"]
+        if parsed.get("error"):
+            summary["error"] = str(parsed["error"])[:200]
+        if excerpt_chars > 0:
+            if isinstance(parsed.get("content"), str):
+                summary["excerpt"] = parsed["content"][:excerpt_chars]
+            elif isinstance(parsed.get("files"), list):
+                summary["files_count"] = len(parsed["files"])
+                summary["files_sample"] = parsed["files"][:10]
+                if isinstance(parsed.get("directories"), list):
+                    summary["directories_count"] = len(parsed["directories"])
+            else:
+                summary["excerpt"] = raw[:excerpt_chars]
+    elif excerpt_chars > 0:
+        summary["excerpt"] = raw[:excerpt_chars]
+    compacted = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    return compacted if len(compacted.encode("utf-8")) < original_bytes else raw
+
+
+def _prepare_messages(messages: list[dict], catalog, *, max_bytes: int = _CLI_INPUT_BUDGET_BYTES) -> list[dict]:
+    """Compress older tool results from oldest to newest when prompt payload nears the CLI input limit."""
+    schemas = catalog.schemas() if hasattr(catalog, "schemas") else catalog
+    store = antigravity_cli_brain.store
+
+    def payload_bytes(items: list[dict]) -> int:
+        return len(store.encode({"messages": items, "tools": schemas}).encode("utf-8"))
+
+    if payload_bytes(messages) <= max_bytes:
+        return messages
+
+    prepared = [dict(item) for item in messages]
+    last_assistant = next(
+        (idx for idx in range(len(prepared) - 1, -1, -1) if prepared[idx].get("role") == "assistant"),
+        len(prepared),
+    )
+    older_tools = [idx for idx in range(last_assistant) if prepared[idx].get("role") == "tool"]
+    recent_tools = [idx for idx in range(last_assistant + 1, len(prepared)) if prepared[idx].get("role") == "tool"]
+
+    for indices, excerpt_chars in (
+        (older_tools, _TOOL_EXCERPT_CHARS),
+        (older_tools, 0),
+        (recent_tools, _TOOL_EXCERPT_CHARS),
+        (recent_tools, 0),
+    ):
+        for idx in indices:
+            content = prepared[idx].get("content")
+            if isinstance(content, str):
+                prepared[idx]["content"] = _compact_tool_content(content, excerpt_chars=excerpt_chars)
+                if payload_bytes(prepared) <= max_bytes:
+                    return prepared
+    return prepared
+
+
 def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, instructions=INSTRUCTIONS):
     messages = [{"role": "system", "content": instructions}, {"role": "user", "content": goal}]
     if provider in {"antigravity_cli", "claude_code"}:
@@ -358,8 +424,9 @@ def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, ins
         for _ in range(32):
             check()
             progress("model_request")
+            prepared = _prepare_messages(messages, catalog)
             try:
-                response, _ = completion(target, messages, catalog, check, **options)
+                response, _ = completion(target, prepared, catalog, check, **options)
             except antigravity_cli_brain.CLIError as exc:
                 if not antigravity or not retries_left or exc.reason not in ANTIGRAVITY_RETRYABLE:
                     raise
@@ -367,7 +434,7 @@ def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, ins
                 check()
                 progress("model_retry_" + exc.reason)
                 # Only the model call is replayed. Tool responses from prior rounds stay in messages.
-                response, _ = completion(target, messages, catalog, check, **options)
+                response, _ = completion(target, prepared, catalog, check, **options)
             calls = response.get("tool_calls") or []
             content = (response.get("content") or "").strip()
             if content:

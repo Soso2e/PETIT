@@ -335,3 +335,62 @@ def test_git_clis_receive_add_dir_flags_for_extra_dirs(monkeypatch, tmp_path):
     assert extra_a in seen_commands[0] and extra_b in seen_commands[0]
     assert seen_commands[1].count("--add-dir") == 1
     assert extra_a in seen_commands[1]
+
+
+def test_prepare_messages_compresses_oldest_tool_results_first():
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "goal"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"content": "A" * 5000, "sha256": "hash1"})},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c2", "content": json.dumps({"content": "B" * 5000, "sha256": "hash2"})},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c3", "content": json.dumps({"content": "C" * 5000, "sha256": "hash3"})},
+    ]
+
+    assert coding_agents._prepare_messages(messages, coding_agents.CATALOG, max_bytes=100_000) is messages
+
+    prepared = coding_agents._prepare_messages(messages, coding_agents.CATALOG, max_bytes=12_500)
+    first_tool = json.loads(prepared[3]["content"])
+    second_tool = json.loads(prepared[5]["content"])
+    latest_tool = json.loads(prepared[7]["content"])
+
+    assert first_tool["compressed"] is True
+    assert first_tool["sha256"] == "hash1"
+    assert len(first_tool["excerpt"]) <= coding_agents._TOOL_EXCERPT_CHARS
+    assert second_tool["content"] == "B" * 5000
+    assert latest_tool["content"] == "C" * 5000
+
+
+def test_run_compresses_old_tool_outputs_before_cli_input_limit(monkeypatch):
+    seen_payload_bytes = []
+    seen_first_tool_contents = []
+    responses = iter([
+        ({"content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'}}]}, {}),
+        ({"content": "", "tool_calls": [{"id": "t2", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"b.txt"}'}}]}, {}),
+        ({"content": "", "tool_calls": [{"id": "t3", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"c.txt"}'}}]}, {}),
+        ({"content": "完了しました", "tool_calls": []}, {}),
+    ])
+
+    def fake_completion(target, messages, catalog, check, *, on_progress):
+        encoded = coding_agents.antigravity_cli_brain.store.encode({"messages": messages, "tools": catalog}).encode("utf-8")
+        assert len(encoded) <= 500_000
+        seen_payload_bytes.append(len(encoded))
+        if len(messages) > 3:
+            seen_first_tool_contents.append(messages[3]["content"])
+        return next(responses)
+
+    monkeypatch.setattr(coding_agents.antigravity_cli_brain, "completion", fake_completion)
+    invoke = Mock(side_effect=[
+        {"content": "A" * 210_000, "sha256": "sha-a"},
+        {"content": "B" * 210_000, "sha256": "sha-b"},
+        {"content": "C" * 210_000, "sha256": "sha-c"},
+    ])
+    result = coding_agents.run("antigravity_cli", {}, "大きなファイルを調査して", invoke, lambda: None, lambda *_: None)
+
+    assert result == "完了しました"
+    assert len(seen_payload_bytes) == 4
+    first_compressed = json.loads(seen_first_tool_contents[-1])
+    assert first_compressed["compressed"] is True
+    assert first_compressed["sha256"] == "sha-a"
