@@ -1,5 +1,5 @@
-globalThis.PETIT_VERSION = "v0.81.27";
-globalThis.PETIT_ASSET_VERSION = "0.81.27";
+globalThis.PETIT_VERSION = "v0.81.30";
+globalThis.PETIT_ASSET_VERSION = "0.81.30";
 
 if (typeof window !== "undefined") {
   window.PETIT_VERSION = globalThis.PETIT_VERSION;

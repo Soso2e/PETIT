@@ -363,9 +363,15 @@ flowchart TD
     Risk -->|no| Exec[brain.execute<br/>書き込みは effect receipt]
 ```
 
-## 外部エージェントトークンからのTool呼び出し（#590・#597）
+## 外部エージェントトークンからのTool呼び出し（#590・#597・#602）
 
-恒常トークン（`petit_agent_...`）を持つ外部エージェントは、agent-bridge の Turn 束縛トークンの代わりに専用アダプタが発行する内部 Turn 経由で、同じ Tool 実行境界へ合流する。開放範囲はホワイトリスト（`TOOL_SCOPES`）にある書き込みTool全部と、タスク作成専用の互換エンドポイント。Tool の無い書き込み（会話・ジョブ取消）だけはスコープ付きRESTで開放し、会話Turnは非管理者モード（Tool不使用）で処理する。
+恒常トークン（`petit_agent_...`）を持つ外部エージェントは、agent-bridge の Turn 束縛トークンの代わりに専用アダプタが発行する内部 Turn 経由で、同じ Tool 実行境界へ合流する。開放範囲はホワイトリスト（`TOOL_SCOPES`）にある書き込みTool全部と、タスク作成専用の互換エンドポイント。Tool の無い書き込み（会話・ジョブ取消）だけはスコープ付きRESTで開放し、会話Turnは非管理者モード（Tool不使用）で処理する。`GET /api/agent/tools` で、自トークンが呼べるToolのスキーマと委任許可リポジトリを参照できる。
+
+CLI委任（`propose_development_job` / `delegate_coding_task`）は追加の安全弁を通る: 呼び出し前にエージェントごとのリポジトリ許可リスト（管理者のみ設定・空なら委任不可）で対象を照合し、承認消費時にも再検証する。`delegate_coding_task` は公開 catalog 外のため、検証スキーマだけ Tool Registry から取得する（catalog 自体は不変）。調査モード（`research=true`）のジョブは隔離クローンでブランチを作らず、チェックなしで `completed` になり summary だけを回収する。
+
+Core再起動（`POST /api/agent/core/restart`、ピンポイントスコープ `core:restart`）は Turn / Tool 実行系を通らない運用操作で、管理者用と同じ `core_restart.requested` を立てるだけ。再起動で `running` ジョブが `interrupted` になり自動再実行されないため、実行系を占有するジョブ（`queued` / `running`）がある間は 409 で拒否する。ジョブの状態遷移そのものは変えない。
+
+ディスプレイ復帰（`POST /api/agent/display/wake`、ピンポイントスコープ `display:wake`、#606）も同じく Turn / Tool 実行系を通らない運用操作で、`display_power` が SendInput のマウス微移動（移動量ネットゼロ）で画面オフから復帰させる。点灯まででロック解除はせず、PC自体がスリープしている場合は Core が応答しないこと自体が切り分けになる。あわせてコーディングジョブの実行中は、`run_job` が実行スレッドで `SetThreadExecutionState` を保持し、ディスプレイ/スリープを抑止する（終了時に finally で必ず解除。ジョブの状態遷移そのものは変えない）。
 
 ```mermaid
 flowchart TD
@@ -373,13 +379,18 @@ flowchart TD
     MW -->|スコープ不足・対応なし| Deny[401 / 403<br/>監査に記録]
     MW -->|Tool呼び出し| Adapter[agent_tokens のアダプタ<br/>内部 Thread/Turn を発行]
     MW -->|会話・ジョブ取消 REST| Rest[既存ハンドラ<br/>会話Turnは is_admin=false で Tool不使用]
-    Adapter --> Validate[brain.schemas の公開 catalog<br/>JSON Schema 検証]
+    MW -->|GET /api/agent/tools| Disc[スキーマ参照<br/>自トークンのスコープ内Toolだけ<br/>+ 委任許可リポジトリ]
+    Adapter --> Gate{委任系Tool?<br/>propose / delegate}
+    Gate -->|yes| Allow{許可リスト照合<br/>repository 解決 → allowed_repositories}
+    Allow -->|不一致・未指定| Deny400[400<br/>Turn・承認待ちを作らない]
+    Allow -->|一致| Validate
+    Gate -->|no| Validate[brain.schemas の公開 catalog<br/>JSON Schema 検証<br/>catalog外のホワイトリストToolは Registry で検証]
     Validate --> Risk{requires_confirmation?<br/>例: create_task は low_risk_write<br/>add_schedule は confirm_write}
     Risk -->|yes| Propose[store.propose<br/>202 awaiting_user_approval・実行しない]
     Propose --> Decide[既存の確認API<br/>conversation_api.decide が承認を一度消費<br/>決定はユーザーだけ]
     Risk -->|no| Exec[brain.execute<br/>effect receipt・Notion同期キュー等]
     Decide -->|承認| Exec
-    Decide -->|却下 / トークン失効・スコープ喪失| Stop[実行せず Turn を終端<br/>承認消費時にトークンとスコープを再検証<br/>承認されたTool・引数だけを実行し Brain 継続はしない]
+    Decide -->|却下 / トークン失効・スコープ喪失・許可リスト外し| Stop[実行せず Turn を終端<br/>承認消費時にトークン・スコープ・許可リストを再検証<br/>承認されたTool・引数だけを実行し Brain 継続はしない]
     Exec --> Done[Turn を終端状態で閉じる<br/>検証・実行エラー時も failed で閉じる]
 ```
 
