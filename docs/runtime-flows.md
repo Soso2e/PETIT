@@ -369,6 +369,8 @@ flowchart TD
 
 CLI委任（`propose_development_job` / `delegate_coding_task`）は追加の安全弁を通る: 呼び出し前にエージェントごとのリポジトリ許可リスト（管理者のみ設定・空なら委任不可）で対象を照合し、承認消費時にも再検証する。`delegate_coding_task` は公開 catalog 外のため、検証スキーマだけ Tool Registry から取得する（catalog 自体は不変）。調査モード（`research=true`）のジョブは隔離クローンでブランチを作らず、チェックなしで `completed` になり summary だけを回収する。
 
+Core再起動（`POST /api/agent/core/restart`、ピンポイントスコープ `core:restart`）は Turn / Tool 実行系を通らない唯一の運用操作で、管理者用と同じ `core_restart.requested` を立てるだけ。再起動で `running` ジョブが `interrupted` になり自動再実行されないため、実行系を占有するジョブ（`queued` / `running`）がある間は 409 で拒否する。ジョブの状態遷移そのものは変えない。
+
 ```mermaid
 flowchart TD
     Agent[外部エージェント<br/>Bearer petit_agent_...] --> MW[setup_api ミドルウェア<br/>ハッシュ照合・スコープ検証・監査]

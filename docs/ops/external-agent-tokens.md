@@ -1,6 +1,6 @@
 # 外部エージェント向けトークン認証
 
-> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)
+> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)
 >
 > 実装: `backend/agent_tokens.py`（保存・スコープ・監査・管理API・Tool呼び出しアダプタ）と `backend/setup_api.py` のミドルウェア（認証分岐）と依存ヘルパー。
 
@@ -57,6 +57,14 @@ Muse や Dots など外部AIエージェントが、PETIT Core を共通実行�
 | `delegations:write` | Tool: `delegate_to_agent` / `cancel_delegation`（catalogの可用性は既存ルールで文脈依存。可否は実行時に決まる） |
 | `conversations:write` | REST: `POST /api/threads`、`POST /api/threads/{id}/turns`、`PATCH /api/threads/{id}`、`POST /api/turns/{id}/cancel`（対応Toolが無いためREST開放。後述の非管理者制約つき） |
 
+### ピンポイントスコープ（第5段階）
+
+リソースの読み書きではなく「単一の名前付き操作」だけを許可するスコープ。汎用名（`system:write` 等）は設けず、スコープ名自体が操作を表す。
+
+| スコープ | 開放する操作 |
+| --- | --- |
+| `core:restart` | REST: `POST /api/agent/core/restart`（Core再起動。実行中ジョブのガードつき、後述）。setup の他の操作は引き続き一切開けない |
+
 ### ワイルドカード方針
 
 - 発行できるのは `*:read`（全リソースの読み取り）のみ。照合でも `*:read` は読み取りにしか効かず、書き込みをカバーしない。`resource:*` は照合では受理する形にしてあるが、発行はできない。
@@ -72,7 +80,7 @@ fetch('/api/setup/agent-tokens', {
     '*:read',
     'tasks:write', 'schedule:write', 'notifications:write', 'work:write',
     'coding:write', 'jobs:write', 'memory:write', 'delegations:write',
-    'conversations:write'
+    'conversations:write', 'core:restart'
   ]})
 }).then(r => r.json()).then(d => console.log(d.token))
 ```
@@ -171,11 +179,18 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 
 予定の正本は TimeTree で、書き込みは TimeTree 側が原則という運用方針がある。PETIT 自身の書き込みも既存設計どおりローカル予定だけ（architecture §2.6）。そのため外部トークン経路でも `add_schedule` の `destination` は `local` に固定し、TimeTree へ直接書く実装はしない。予定の変更・削除は PETIT 側に Tool が無いため対象外。
 
+### Core再起動（第5段階）
+
+- `POST /api/agent/core/restart`（要 `core:restart`）は、setup 操作の中で唯一トークンに開けたもの。実行は管理者用エンドポイントと同じ機構（`core_restart.requested` を立てるだけ）で、第二の再起動経路は作らない。要求が受理された時点で 202 を返し、その後 managed ランチャーがワーカーを入れ替える。ランチャー管理外なら管理者用と同じ 409。要求の連打は Event の set が冪等なので二重に効かない。
+- 管理者用にある `instance` 照合は持ち込まない。あれは古い画面からの誤操作防止であり、トークンの要求は応答している Core 自身に宛てられるため対象が自明だから。
+- **ガード**: コーディングジョブが実行系を占有している間は再起動しない。数える状態は `running` と `queued`（取消要求なし）の2つ。再起動は `running` を `interrupted` に倒して自動再実行しない（`coding_jobs.start()` のリカバリ）ため直接の実害があり、`queued` はディスパッチャが順に claim する確定待ちで、再起動要求と claim の競合を避けるため。`proposed` / `waiting_approval` / `ready_for_review` / `checks_failed` はユーザーの判断待ちで実行しておらず、再起動後もそのまま残るため数えない。ブロック時は 409 で状態別件数を本文と監査 detail（`core_restart blocked queued=N running=M`）に残す。
+- **スコープの後付け**: スコープは発行時に焼き込まれるが、この段階のために再発行（値の入れ替え）を強いるのは避ける。管理者は `PATCH /api/setup/agent-tokens/{id}/scopes` で既存トークンのスコープを値据え置きのまま差し替えできる（検証は発行時と同じ。`*:write` はここでも付与できない）。手順は: 一覧で現在のスコープを確認 → `core:restart` を足した全量を PATCH → 既存の平文のまま再起動が使える。
+
 ## 対象外（開けないもの）
 
 | 対象 | 理由 |
 | --- | --- |
-| セットアップ / 認証情報・秘密値の読み書き（`/api/setup/*`）、トークン管理そのもの | 資格情報そのもの。発行・失効・再発行・監査閲覧は管理者専用のまま |
+| セットアップ / 認証情報・秘密値の読み書き（`/api/setup/*`）、トークン管理そのもの | 資格情報そのもの。発行・失効・再発行・監査閲覧は管理者専用のまま。**唯一の例外が Core 再起動**（`core:restart` スコープ＋専用経路＋ジョブガードつき、第5段階）で、それ以外の setup 操作は開けない |
 | 承認・却下の決定 | 承認待ちを「作る」ことはできても、決定はユーザー専用 |
 | データ全削除・初期化などの破壊的操作 | 取り返しがつかないため |
 | 銀行・支払い等の金銭操作 | PETIT の対象外領域 |
@@ -191,6 +206,7 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 
 - `agent_token_audit` テーブルに、エージェント名・メソッド・パス（クエリ文字列は除く）・必要スコープ・結果ステータス・時刻・detail（Tool呼び出し時は `tool=<名前>`）を記録する。リクエスト本文・トークン・秘密値は記録しない。
 - 拒否（403）と承認待ち（202）も記録する。通過リクエストは `last_used_at` も更新する。
+- ハンドラが理由を残す場合は detail が具体的になる。例: Core再起動のジョブガードによる拒否（409）は `core_restart blocked queued=N running=M`。ミドルウェアは `request.state` に置かれた detail を既定値より優先する（ハンドラ側の上書きはこの用途だけ）。
 
 ## 管理API（管理者セッション必須、同一オリジン検査あり）
 
@@ -199,6 +215,7 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 | POST | `/api/setup/agent-tokens` | 発行。body: `{agent_name, scopes, allowed_repositories?}`。平文トークンを含む応答はこの1回だけ |
 | GET | `/api/setup/agent-tokens` | 一覧（ハッシュ・平文は返さない） |
 | PATCH | `/api/setup/agent-tokens/{id}/repositories` | リポジトリ許可リストの差し替え。body: `{allowed_repositories}`（登録名・パス可、解決済みルートで保存） |
+| PATCH | `/api/setup/agent-tokens/{id}/scopes` | スコープの差し替え（トークン値は不変）。body: `{scopes}`（全量。検証は発行時と同じ） |
 | POST | `/api/setup/agent-tokens/{id}/revoke` | 失効 |
 | POST | `/api/setup/agent-tokens/{id}/reissue` | 再発行（旧トークン失効＋新トークンを1回だけ返す。スコープと許可リストは引き継ぐ） |
 | GET | `/api/setup/agent-tokens/audit?agent_name=&limit=` | 監査ログ閲覧 |
@@ -211,7 +228,8 @@ UIは未実装。管理はこのAPI（と将来の設定画面）で行う。
 2. **全機能のスコープ開放**: 実装済み（#597、本書）。汎用 Tool 呼び出し＋対象外の明示。
 3. **Muse 側 Custom Connector**: 実装済み（読み取り＋書き込みコマンド、全部入りトークンで実測検証済み）。
 4. **CLI委任の開通**: 実装済み（#602、本書）。委任系2経路＋許可リスト＋スキーマ参照＋調査モード。デプロイ後に実機で delegate→結果取得を通しで確認する。
-5. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
+5. **Core再起動の開放**: 実装済み（#604、本書）。ピンポイントスコープ `core:restart`＋実行中ジョブガード＋スコープの値据え置き差し替え（PATCH .../scopes）。デプロイ後に実機で、許可リスト登録済みトークンへのスコープ追加と再起動を通しで確認する。
+6. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
 
 ## runtime-flows.md との関係
 
