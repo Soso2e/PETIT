@@ -277,7 +277,7 @@ def test_refused_session_restarts_once_with_thread_summary(repository, developme
     assert "session_restarted" in [item["kind"] for item in second["events"]]
 
 
-def test_other_thread_or_moved_repository_does_not_share_cli_session(repository, development_quota, monkeypatch):
+def test_other_thread_does_not_share_cli_session_but_moved_head_keeps_it(repository, development_quota, monkeypatch):
     calls = []
     monkeypatch.setattr(coding_agents, "run_git", _native_recorder(calls, ["a", "b", "c"]))
     first = _thread_job("first", repository, "最初の依頼")
@@ -287,9 +287,23 @@ def test_other_thread_or_moved_repository_does_not_share_cli_session(repository,
     jobs.git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "move")
     moved = _thread_job("moved", repository, "続きの依頼")
     assert moved["status"] == "ready_for_review", moved["error"]
-    assert moved["workspace"] == first["workspace"] and calls[2]["resume"] is None
+    # HEAD moved outside the thread: the thread's CLI session is still resumed (#612), with a re-check note.
+    assert moved["workspace"] == first["workspace"] and calls[2]["resume"] == "a"
+    assert "作業場所の変更通知" in calls[2]["goal"] and calls[2]["goal"].endswith("続きの依頼")
+    kinds = [item["kind"] for item in moved["events"]]
+    assert "session_resumed" in kinds and "workspace_ready" in kinds and "workspace_continued" not in kinds
+
+
+def test_moved_head_with_refused_session_restarts_with_summary(repository, development_quota, monkeypatch):
+    calls = []
+    monkeypatch.setattr(coding_agents, "run_git", _native_recorder(calls, ["old", "new"], refuse={"old"}))
+    _thread_job("first", repository, "最初の依頼")
+    (repository / "main.py").write_text("VALUE = 3\n", encoding="utf-8")
+    jobs.git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "move")
+    moved = _thread_job("moved", repository, "続きの依頼")
+    assert moved["status"] == "ready_for_review", moved["error"]
+    assert [call["resume"] for call in calls] == [None, "old", None]
     assert "前ジョブの未統合変更を引き継いだと仮定しないでください" in calls[2]["goal"]
-    assert "workspace_ready" in [item["kind"] for item in moved["events"]]
 
 
 def test_session_is_not_offered_to_another_cli(repository, development_quota, monkeypatch):

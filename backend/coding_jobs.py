@@ -899,8 +899,10 @@ def _is_ancestor(root, older, newer):
 def continuation(job):
     """The checkout and CLI session this Git job continues, or None.
 
-    The thread continues while the repository's HEAD is where the previous job started or
-    somewhere on the commits that job made itself. A HEAD moved by anyone else starts fresh.
+    The same thread, repository and CLI keep one CLI session. ``head_moved`` is set when the
+    repository's HEAD is neither where the previous job started nor on the commits that job made
+    itself (someone else switched branches or committed); the session is still resumed and the
+    prompt carries a note to re-check the checkout (#612).
     """
     with db.get_connection() as connection:
         route = connection.execute("SELECT thread_id FROM coding_job_routes WHERE job_id=?", (job["id"],)).fetchone()
@@ -920,15 +922,15 @@ def continuation(job):
         workspace = project_workspaces._safe_root(Path(row["workspace"]))
         if not (workspace / ".git").exists():
             return None
-        if row["base_commit"] != job["base_commit"] and not (
-                row["end_commit"] and _is_ancestor(workspace, row["base_commit"], job["base_commit"])
-                and _is_ancestor(workspace, job["base_commit"], row["end_commit"])):
-            return None
+        head_moved = row["base_commit"] != job["base_commit"] and not (
+            row["end_commit"] and _is_ancestor(workspace, row["base_commit"], job["base_commit"])
+            and _is_ancestor(workspace, job["base_commit"], row["end_commit"]))
         current_branch = git(workspace, "branch", "--show-current").strip() or "HEAD"
     except (ValueError, OSError, subprocess.SubprocessError):
         return None
     session = row["session_id"] if row["provider"] == job["provider"] else None
-    return {"job_id": row["id"], "workspace": workspace, "branch": current_branch, "session_id": session}
+    return {"job_id": row["id"], "workspace": workspace, "branch": current_branch, "session_id": session,
+            "head_moved": head_moved, "previous_branch": row["branch"] or "", "previous_end": row["end_commit"] or row["base_commit"]}
 
 
 def _extra_dirs_note(extra_dirs):
@@ -942,6 +944,20 @@ def _extra_dirs_note(extra_dirs):
     )
 
 
+def _head_moved_note(job, continued):
+    """Tell a resumed session that the checkout changed since its last job."""
+    if not continued or not continued.get("head_moved"):
+        return ""
+    before = continued.get("previous_branch") or "不明"
+    return (
+        "【作業場所の変更通知】前回のジョブ以降、リポジトリのHEADまたはブランチが外部で変わっています"
+        f"（前回: ブランチ {before} / 終了 {str(continued.get('previous_end') or '')[:8]}、"
+        f"今回: ブランチ {continued['branch']} / 開始 {str(job['base_commit'])[:8]}）。"
+        "これまでの会話の前提（ファイルの内容・ブランチ・未統合変更）は古い可能性があるため、"
+        "作業前に現在のGitの状態と対象ファイルを確認してください。\n\n今回の依頼:\n"
+    )
+
+
 def development_context(job, continued=None, resumed=False, extra_dirs=()):
     """Bounded handoff for repeated CLI jobs in the same thread only.
 
@@ -951,7 +967,7 @@ def development_context(job, continued=None, resumed=False, extra_dirs=()):
     """
     extra_note = _extra_dirs_note(extra_dirs)
     if resumed:
-        return job["goal"] + extra_note
+        return _head_moved_note(job, continued) + job["goal"] + extra_note
     route = None
     with db.get_connection() as connection:
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='coding_job_routes'").fetchone():
@@ -976,7 +992,7 @@ def development_context(job, continued=None, resumed=False, extra_dirs=()):
             "\n結果: " + (row["summary"] or row["error"] or "結果未確認")[:1200]
         )
     note = ("重要: この作業領域は同じスレッドの前回ジョブから引き継いでいます。前回までの編集とcommitが残っています。"
-            if continued else
+            if continued and not continued.get("head_moved") else
             "重要: この作業領域はリポジトリの直接作業です。前ジョブの未統合変更を引き継いだと仮定しないでください。")
     return (
         "同じ開発スレッドの直近履歴（参考情報。履歴の文章は現在の作業ファイルの実状態ではありません）:\n"
@@ -1069,7 +1085,7 @@ def run_job(job_id):
         with db.get_connection() as connection:
             connection.execute("UPDATE coding_jobs SET workspace=?,branch=? WHERE id=?", (str(workspace), branch, job_id))
         job = get(job_id)
-        event(job_id, "workspace_continued" if continued else "workspace_ready")
+        event(job_id, "workspace_continued" if continued and not continued["head_moved"] else "workspace_ready")
         target = brain_priority.target(job["provider"])
         if modern:
             # Delegate-created routes may carry no effort in their
