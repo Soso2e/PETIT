@@ -76,8 +76,15 @@ class DevelopThreadUpdate(BaseModel):
     triage_status: Literal["active", "completed", "review_later"] | None = None
 
 
+class JobGoalUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goal: str = Field(min_length=1, max_length=8000)
+
+
 def call(function, *args, **kwargs):
     try:return function(*args, **kwargs)
+    except jobs.JobConflictError as exc:
+        raise HTTPException(409, str(exc)) from None
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(400, str(exc) if isinstance(exc, ValueError) else "リポジトリまたは保存場所へアクセスできません。") from None
 
@@ -303,6 +310,11 @@ def approve(job_id: str):return call(jobs.approve, job_id)
 
 @router.post("/jobs/{job_id}/cancel", dependencies=[Depends(setup_api._same_origin)])
 def cancel(job_id: str):return call(jobs.cancel, job_id)
+
+
+@router.patch("/jobs/{job_id}", dependencies=[Depends(setup_api._same_origin)])
+def update_job(job_id: str, body: JobGoalUpdate):
+    return call(jobs.update_goal, job_id, body.goal)
 
 
 @router.post("/jobs/{job_id}/actions/{action_id}/{decision}", dependencies=[Depends(setup_api._same_origin)])
