@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .petit_prompt import CORE_SYSTEM_PROMPT, LEGACY_CORE_SYSTEM_PROMPT
+from .petit_prompt import CORE_SYSTEM_PROMPT, LEGACY_CORE_SYSTEM_PROMPT, PREVIOUS_CORE_SYSTEM_PROMPT
 
 log = logging.getLogger(__name__)
 
@@ -50,8 +50,11 @@ _TEMPLATES = {
 }
 
 
-# The earlier seed. Only an untouched copy is upgraded; an approved edit is never overwritten.
-_LEGACY_AGENTS = "# PETIT — 行動原則\n\n" + LEGACY_CORE_SYSTEM_PROMPT
+# The earlier seeds. Only an untouched copy is upgraded; an approved edit is never overwritten.
+_LEGACY_AGENTS = (
+    "# PETIT — 行動原則\n\n" + LEGACY_CORE_SYSTEM_PROMPT,
+    "# PETIT — 行動原則\n\n" + PREVIOUS_CORE_SYSTEM_PROMPT,
+)
 
 
 class HomeError(ValueError):
@@ -103,7 +106,7 @@ def ensure() -> Path:
             created = True
     upgraded = False
     agents = home / "AGENTS.md"
-    if agents.is_file() and agents.read_text(encoding="utf-8") == _LEGACY_AGENTS:
+    if agents.is_file() and agents.read_text(encoding="utf-8") in _LEGACY_AGENTS:
         agents.write_text(_TEMPLATES["AGENTS.md"], encoding="utf-8")
         upgraded = True
     ignore = home / ".gitignore"

@@ -5,7 +5,7 @@ import subprocess
 import pytest
 from tests.test_setup_integrations import isolated  # noqa: F401 - autouse isolation
 from backend import agent_workspace, conversation_store as store, petit_home, tools
-from backend.petit_prompt import CORE_SYSTEM_PROMPT, LEGACY_CORE_SYSTEM_PROMPT, LEGACY_INSTRUCTIONS
+from backend.petit_prompt import CORE_SYSTEM_PROMPT, LEGACY_CORE_SYSTEM_PROMPT, LEGACY_INSTRUCTIONS, PREVIOUS_CORE_SYSTEM_PROMPT
 
 
 def test_ensure_creates_skeleton_without_overwriting():
@@ -86,10 +86,16 @@ def test_agent_workspace_migrates_legacy_generated_file():
 
 def test_ensure_upgrades_only_an_untouched_legacy_agents_seed():
     home = petit_home.ensure()
-    (home / "AGENTS.md").write_text("# PETIT — 行動原則\n\n" + LEGACY_CORE_SYSTEM_PROMPT, encoding="utf-8")
-    petit_home.ensure()
-    assert (home / "AGENTS.md").read_text(encoding="utf-8") == "# PETIT — 行動原則\n\n" + CORE_SYSTEM_PROMPT
-    edited = "# PETIT — 行動原則\n\n" + LEGACY_CORE_SYSTEM_PROMPT + "- 朝は短く話す。\n"
+    for seed in (LEGACY_CORE_SYSTEM_PROMPT, PREVIOUS_CORE_SYSTEM_PROMPT):
+        (home / "AGENTS.md").write_text("# PETIT — 行動原則\n\n" + seed, encoding="utf-8")
+        petit_home.ensure()
+        assert (home / "AGENTS.md").read_text(encoding="utf-8") == "# PETIT — 行動原則\n\n" + CORE_SYSTEM_PROMPT
+    edited = "# PETIT — 行動原則\n\n" + PREVIOUS_CORE_SYSTEM_PROMPT + "- 朝は短く話す。\n"
     (home / "AGENTS.md").write_text(edited, encoding="utf-8")
     petit_home.ensure()
     assert (home / "AGENTS.md").read_text(encoding="utf-8") == edited
+
+
+def test_core_prompt_prefers_short_simple_replies():
+    assert "1〜3文程度" in CORE_SYSTEM_PROMPT
+    assert "Discord" in CORE_SYSTEM_PROMPT
