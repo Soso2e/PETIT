@@ -221,35 +221,87 @@ def test_delegate_blocked_for_unlisted_repository(client, repositories):
     assert job_rows() == []
 
 
-def test_delegate_proposes_then_approval_creates_the_job(client, repositories, monkeypatch):
+def test_delegate_is_auto_approved_and_returns_job_handles(client, repositories, monkeypatch):
+    """#610: an external agent's delegation queues at once (no owner gate)
+    and the response carries the handles the agent polls with."""
     root_a, _ = repositories
     created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
-    response = call(client, created["token"], "delegate_coding_task", delegate_args(root_a))
-    assert response.status_code == 202, response.text
-    body = response.json()
-    assert body["status"] == "awaiting_user_approval"
-    assert job_rows() == []
-
     run = Mock(side_effect=AssertionError("agent Turn must not continue with brain.run"))
     monkeypatch.setattr("backend.brain.run", run)
-    result = conversation_api.decide(body["approval_id"], True)
-    assert result["status"] == "completed"
+
+    response = call(client, created["token"], "delegate_coding_task", delegate_args(root_a))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "completed"
     run.assert_not_called()
 
     rows = job_rows()
     assert len(rows) == 1
+    assert body["job_id"] == rows[0]["id"]
     assert rows[0]["repository"] == str(root_a)
     assert rows[0]["provider"] == "codex"
     assert rows[0]["base_commit"] == head(root_a)
     assert rows[0]["status"] == "queued"
+    # No approval was left behind, and the job lives in its own Develop thread.
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM turn_approvals").fetchone()[0] == 0
+    assert body["dev_thread_id"] and not body["dev_thread_id"].startswith("agent-token-")
+    assert jobs.get(body["job_id"])["thread_id"] == body["dev_thread_id"]
+
+    # The agent reads the result through the regular coding read path.
+    detail = client.get(f"/api/coding/jobs/{body['job_id']}", headers=bearer(created["token"]))
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "queued"
 
 
-def test_delegate_approval_blocked_after_allowlist_removed(client, repositories):
+def test_each_delegation_gets_its_own_develop_thread(client, repositories):
+    root_a, root_b = repositories
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a, root_b])
+    token = created["token"]
+    first = call(client, token, "delegate_coding_task", delegate_args(root_a, goal="件A")).json()
+    second = call(client, token, "delegate_coding_task", delegate_args(root_a, goal="件B")).json()
+    other = call(client, token, "delegate_coding_task", delegate_args(root_b, goal="件C")).json()
+    threads = {first["dev_thread_id"], second["dev_thread_id"], other["dev_thread_id"]}
+    assert len(threads) == 3
+
+    # Continuing a thread is explicit, and only on the thread's own repository.
+    again = call(client, token, "delegate_coding_task",
+                 delegate_args(root_a, goal="件Aの続き", dev_thread_id=first["dev_thread_id"]))
+    assert again.status_code == 200, again.text
+    assert again.json()["dev_thread_id"] == first["dev_thread_id"]
+    mismatch = call(client, token, "delegate_coding_task",
+                    delegate_args(root_b, goal="別リポジトリで続き", dev_thread_id=first["dev_thread_id"]))
+    assert mismatch.status_code == 422
+    assert len(job_rows()) == 4
+
+
+def test_delegate_still_blocked_outside_allowlist_without_side_effects(client, repositories):
+    root_a, root_b = repositories
+    created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
+    response = call(client, created["token"], "delegate_coding_task", delegate_args(root_b))
+    assert response.status_code == 400
+    assert job_rows() == []
+    from backend import development_threads
+    development_threads.ensure_schema()
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM coding_develop_threads").fetchone()[0] == 0
+
+
+def test_pending_delegate_approval_blocked_after_allowlist_removed(client, repositories):
+    """Approvals proposed before #610 (or via any future gated path) are
+    still re-checked against the allowlist when consumed."""
     root_a, _ = repositories
     created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
-    response = call(client, created["token"], "delegate_coding_task", delegate_args(root_a))
-    assert response.status_code == 202, response.text
-    body = response.json()
+    record = agent_tokens.authenticate(created["token"])
+    thread_id = f"agent-token-{record['id']}"
+    store.create_thread(thread_id, source="agent_token")
+    store.accept(thread_id, "agent-legacy", {"message": "legacy", "source": "agent_token"})
+    store.claim("agent-legacy")
+    arguments = delegate_args(root_a)
+    call_obj = {"id": "legacy-call", "type": "function",
+                "function": {"name": "delegate_coding_task", "arguments": store.encode(arguments)}}
+    approval_id = store.propose("agent-legacy", call_obj, arguments)
+    store.finish("agent-legacy", {"reply": "", "used_tools": []}, status="waiting_approval")
 
     response = client.patch(
         f"/api/setup/agent-tokens/{created['id']}/repositories",
@@ -257,7 +309,7 @@ def test_delegate_approval_blocked_after_allowlist_removed(client, repositories)
     )
     assert response.status_code == 200
 
-    result = conversation_api.decide(body["approval_id"], True)
+    result = conversation_api.decide(approval_id, True)
     assert result["status"] == "failed"
     assert job_rows() == []
 
@@ -265,24 +317,33 @@ def test_delegate_approval_blocked_after_allowlist_removed(client, repositories)
 # --- Proposal path -------------------------------------------------------
 
 
-def test_propose_development_job_via_token_waits_for_owner_start(client, repositories, development_quota):
+def test_propose_development_job_via_token_queues_in_a_new_thread(client, repositories, development_quota):
     root_a, root_b = repositories
     created = issue(client, ["*:read", "coding:write"], repositories=[root_a])
     token = created["token"]
 
-    response = call(client, token, "propose_development_job", {"repository": str(root_a), "goal": "現状を調査して"})
-    assert response.status_code == 200, response.text
-    result = response.json()["result"]
-    assert result["status"] == "proposed"
-    rows = job_rows()
-    assert len(rows) == 1 and rows[0]["id"] == result["job_id"] and rows[0]["status"] == "proposed"
+    first = call(client, token, "propose_development_job", {"repository": str(root_a), "goal": "現状を調査して"})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["result"]["status"] == "queued"
+    assert body["job_id"] == body["result"]["job_id"]
+    second = call(client, token, "propose_development_job", {"repository": str(root_a), "goal": "別件"}).json()
+    assert second["dev_thread_id"] != body["dev_thread_id"]
+    assert not body["dev_thread_id"].startswith("agent-token-")
+    rows = {row["id"]: row for row in job_rows()}
+    assert rows[body["job_id"]]["status"] == "queued"
+
+    # Continuing an existing Develop thread by id.
+    cont = call(client, token, "propose_development_job",
+                {"repository": str(root_a), "goal": "続き", "dev_thread_id": body["dev_thread_id"]}).json()
+    assert cont["dev_thread_id"] == body["dev_thread_id"]
 
     # The whole-PC form (empty repository) and unlisted repositories are refused.
     response = call(client, token, "propose_development_job", {"repository": "", "goal": "全部見て"})
     assert response.status_code == 400
     response = call(client, token, "propose_development_job", {"repository": str(root_b), "goal": "そっちも見て"})
     assert response.status_code == 400
-    assert len(job_rows()) == 1
+    assert len(job_rows()) == 3
 
 
 # --- Research mode ---------------------------------------------------------

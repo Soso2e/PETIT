@@ -1,6 +1,6 @@
 # 外部エージェント向けトークン認証
 
-> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放、第6段階＝ディスプレイ復帰の開放を実装）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)・[#606](https://github.com/Soso2e/PETIT/issues/606)
+> Status: **現行（第1段階＝読み取り、第2段階＝タスク作成、第3段階＝全機能のスコープ開放、第4段階＝CLI委任の開通、第5段階＝Core再起動の開放、第6段階＝ディスプレイ復帰の開放を実装、第7段階＝委任の自動承認・依頼ごとの開発スレッド）** / 関連: [#584](https://github.com/Soso2e/PETIT/issues/584)・[#590](https://github.com/Soso2e/PETIT/issues/590)・[#597](https://github.com/Soso2e/PETIT/issues/597)・[#602](https://github.com/Soso2e/PETIT/issues/602)・[#604](https://github.com/Soso2e/PETIT/issues/604)・[#606](https://github.com/Soso2e/PETIT/issues/606)・[#610](https://github.com/Soso2e/PETIT/issues/610)
 >
 > 実装: `backend/agent_tokens.py`（保存・スコープ・監査・管理API・Tool呼び出しアダプタ）と `backend/setup_api.py` のミドルウェア（認証分岐）と依存ヘルパー。
 
@@ -128,8 +128,14 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 
 | 経路 | 形 | ユーザーゲート |
 | --- | --- | --- |
-| `propose_development_job`（提案経路・デフォルト） | ジョブを `proposed`（開始確認待ち）で登録する | ユーザーが開発画面で開始する |
-| `delegate_coding_task`（即時委任経路） | provider と base_commit を明示して直接委任する | PETIT の承認（`requires_confirmation`）で止まり、承認後に即キュー入り |
+| `propose_development_job`（モデル自動選択） | provider は PETIT が選ぶ。ジョブは即 `queued` | **なし（自動承認、#610）** |
+| `delegate_coding_task`（provider 明示） | provider と base_commit を明示して委任する。ジョブは即 `queued` | **なし（自動承認、#610）**。会話経路での `requires_confirmation` は不変で、外部トークン経路だけアダプタの `AUTO_APPROVED_TOOLS` で承認待ちを省く |
+
+人の承認の代わりに `coding:write` とリポジトリ許可リストが境界になる（オーナー判断、#610）。委任以外の確認付きTool（`add_schedule`・`create_reminder`・`cancel_coding_task` 等）は従来どおり承認待ちで止まる。#610 以前に作られた委任の承認待ちは、従来どおり承認消費時に許可リストを再検証する。
+
+**開発スレッド（#610）**: 委任ごとに新しい開発スレッド（Develop タブに出る）を作る。続きにしたい場合だけ `dev_thread_id` を指定すると、同じ作業場所・CLIセッションを引き継ぐ（スレッドの対象リポジトリと `repository` が違えば拒否）。対象は許可リスト内のリポジトリ・開発フォルダから `repository` で選ぶ。既存スレッドは `GET /api/coding/threads`（`coding:read`）で探せる。
+
+**応答（#610）**: 委任系の Tool 呼び出しは 200 で、トップレベルに `job_id` と `dev_thread_id` を返す（`result` にも同じ値がある）。外部エージェントは `GET /api/coding/jobs/{job_id}` をポーリングし、`status` が `completed`（調査）/ `ready_for_review`・`checks_failed`（開発）/ `failed`・`cancelled` になったら `summary` などを回収する。完了の push 通知（Webhook）は無い。
 
 `delegate_coding_task` は公開 catalog（`brain.PUBLIC_TOOLS`）の外にあるため、アダプタはホワイトリスト内Toolに限り Tool Registry のスキーマで検証するフォールバックを持つ（公開 catalog 自体は変更していない）。実行は従来どおり registry dispatch + effect receipt。
 
@@ -157,6 +163,7 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 | `task_id` | integer | 紐付けるタスク（任意） |
 | `project_id` | string | 紐付けるプロジェクト（任意） |
 | `research` | boolean | 調査モード（後述）。既定 false |
+| `dev_thread_id` | string | 既存の開発スレッドの続きにする場合のみ（#610）。省略で新規スレッド |
 
 結果の取得は従来の読み取り経路のまま: `GET /api/coding/jobs` / `GET /api/coding/jobs/{id}`（`coding:read`）で summary / checks / tests / branch が読める。リポジトリ・provider・モデルの一覧は `GET /api/coding/config`（`coding:read`）。
 
@@ -170,7 +177,7 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 ### 調査モード（research）
 
 - `delegate_coding_task` の `research=true` で作るジョブは調査専用: 開始時HEADの隔離クローンで作業し、**ブランチを作成しない**（元リポジトリは無変更）。CLI への指示には「調査専用・ファイル変更禁止・結果報告のみ」を明示する。静的チェックは実行せず、終了ステータスは `completed` で、回収するのは summary のみ（レビュー待ちにしない）。
-- 開発モード（`research=false`）は現行どおり: 専用コピー + `fix/petit-*` ブランチで実装し、チェック後に `ready_for_review` でユーザーのレビューを通す。レビュー仕様は変更していない。
+- 開発モード（`research=false`）は Develop の現行方式（ダイレクト作業方式、#456）で動く: **登録リポジトリそのものを作業場所とし、現在のブランチ上で**編集・ローカルcommitする（専用コピーや `fix/petit-*` ブランチは作らない）。チェック後に `ready_for_review` になり、差分は Develop で確認できる。Push/PR/merge はしない。レビュー仕様は変更していない。
 
 ### 会話経路の制約（conversations:write）
 
@@ -245,7 +252,8 @@ UIは未実装。管理はこのAPI（と将来の設定画面）で行う。
 4. **CLI委任の開通**: 実装済み（#602、本書）。委任系2経路＋許可リスト＋スキーマ参照＋調査モード。デプロイ後に実機で delegate→結果取得を通しで確認する。
 5. **Core再起動の開放**: 実装済み（#604、本書）。ピンポイントスコープ `core:restart`＋実行中ジョブガード＋スコープの値据え置き差し替え（PATCH .../scopes）。デプロイ後に実機で、許可リスト登録済みトークンへのスコープ追加と再起動を通しで確認する。
 6. **ディスプレイ復帰の開放**: 実装済み（#606、本書）。ピンポイントスコープ `display:wake`＋SendInput 微移動による復帰＋状態の区別情報。あわせてコーディングジョブ実行中だけのスリープ/画面オフ抑止。デプロイ後に実機で、画面を落とした状態からトークン経由で復帰できることと、ジョブ実行中にスリープへ移行しないことを確認する。
-7. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
+7. **委任の自動承認・依頼ごとの開発スレッド**: 実装済み（#610、本書）。外部トークンからの委任は承認待ち・開始待ちを作らず即キュー入り、委任ごとに新しい開発スレッド、応答に `job_id` / `dev_thread_id`。
+8. **将来候補**: `projects:write`、`home:write`、エージェント間通信の拡張。いずれも本書の対象外リストの理由を解消してから別Issueで扱う。
 
 ## runtime-flows.md との関係
 

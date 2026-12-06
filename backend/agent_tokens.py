@@ -65,6 +65,16 @@ Stage 6 (#606) opens one more pinpoint operation — display wake:
   cannot wake a PC that is itself asleep — a sleeping PC never answers
   the call, which is exactly how callers tell the two states apart.
   No other host/OS operation opens with it.
+
+Stage 7 (#610) makes delegation usable without a human in the loop:
+
+- delegation is auto-approved for tokens (``AUTO_APPROVED_TOOLS``;
+  ``propose_development_job`` queues directly, like Discord) — the
+  ``coding:write`` scope and the repository allowlist are the boundary;
+- every delegation opens a new Develop thread unless ``dev_thread_id``
+  continues one on the same repository;
+- delegation responses carry ``job_id`` / ``dev_thread_id`` at the top
+  level, so the agent polls ``GET /api/coding/jobs/{job_id}``.
 """
 from __future__ import annotations
 
@@ -137,6 +147,12 @@ PINPOINT_SCOPES = {
 # allowlist (``allowed_repositories``); the check runs before any Turn or
 # proposal is created, and again when an approval is consumed.
 DELEGATION_TOOLS = {"propose_development_job", "delegate_coding_task"}
+
+# Tools an external agent runs without an owner approval even though the
+# chat path asks for one (#610). Delegation is gated by ``coding:write``
+# plus the per-agent repository allowlist instead; every other
+# confirmation-required Tool still stops at a proposal.
+AUTO_APPROVED_TOOLS = {"delegate_coding_task"}
 
 # Public-catalog write Tools an external agent may call, and the scope each
 # one needs. Tools outside this whitelist can never be called with a token,
@@ -881,7 +897,7 @@ def _run_tool(
                 "function": {"name": tool_name, "arguments": store.encode(validated)},
             }
             used = [{"name": tool_name, "arguments": store.encode(validated)}]
-            if tools.requires_confirmation(tool_name):
+            if tools.requires_confirmation(tool_name) and tool_name not in AUTO_APPROVED_TOOLS:
                 approval_id = store.propose(request_id, call, validated)
                 raw = store.encode(
                     {
@@ -1004,7 +1020,7 @@ def request_tool_call(record: dict[str, Any], tool_name: str, arguments: dict[st
             raise ValueError("外部エージェントからの予定追加はローカル予定（destination='local'）だけです。")
         arguments["destination"] = "local"
     agent_name = record["agent_name"]
-    return _run_tool(
+    status, body = _run_tool(
         record,
         tool_name,
         arguments,
@@ -1012,6 +1028,15 @@ def request_tool_call(record: dict[str, Any], tool_name: str, arguments: dict[st
         approval_reply=f"外部エージェントからの{tool_name}が承認待ちです。",
         done_reply=f"外部エージェント {agent_name} が {tool_name} を実行しました。",
     )
+    if tool_name in DELEGATION_TOOLS and status == 200 and isinstance(body.get("result"), dict):
+        # Surface the handles the agent polls with (#610): the result is
+        # read from GET /api/coding/jobs/{job_id}.
+        body = {
+            **body,
+            "job_id": body["result"].get("job_id"),
+            "dev_thread_id": body["result"].get("dev_thread_id"),
+        }
+    return status, body
 
 
 @agent_router.post("/tasks", status_code=201)
