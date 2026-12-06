@@ -79,6 +79,16 @@ Stage 7 (#608) lets an admin flag a token for delegation auto-approval:
   scope, repository allowlist) still runs, against a fresh record,
   before anything is queued; auto-approved calls are marked in the
   audit detail so they can be told apart from user-approved ones.
+
+#610 builds on it for the agent side of the round trip:
+
+- every delegation from a token opens a new Develop thread unless
+  ``dev_thread_id`` continues one on the same repository, so unrelated
+  requests never share a checkout or CLI session;
+- ``propose_development_job`` follows the same ``auto_approve_delegation``
+  flag: flagged tokens queue the job at once instead of ``proposed``;
+- delegation responses carry ``job_id`` / ``dev_thread_id`` at the top
+  level, so the agent polls ``GET /api/coding/jobs/{job_id}``.
 """
 from __future__ import annotations
 
@@ -605,6 +615,16 @@ def touch(token_id: int) -> None:
 _AGENT_THREAD_PREFIX = "agent-token-"
 
 
+def thread_auto_approves_delegation(thread_id: str) -> bool:
+    """Whether the external-agent Thread's token is flagged for delegation
+    auto-approval (#608), read fresh. False for any non-agent Thread."""
+    token_id = thread_token_id(thread_id)
+    if token_id is None:
+        return False
+    record = active_record(token_id)
+    return bool(record and record.get("auto_approve_delegation"))
+
+
 def thread_token_id(thread_id: str) -> int | None:
     """Token id bound to an external-agent Thread id, or None.
 
@@ -1114,7 +1134,7 @@ def request_tool_call(record: dict[str, Any], tool_name: str, arguments: dict[st
             raise ValueError("外部エージェントからの予定追加はローカル予定（destination='local'）だけです。")
         arguments["destination"] = "local"
     agent_name = record["agent_name"]
-    return _run_tool(
+    status, body = _run_tool(
         record,
         tool_name,
         arguments,
@@ -1122,6 +1142,15 @@ def request_tool_call(record: dict[str, Any], tool_name: str, arguments: dict[st
         approval_reply=f"外部エージェントからの{tool_name}が承認待ちです。",
         done_reply=f"外部エージェント {agent_name} が {tool_name} を実行しました。",
     )
+    if tool_name in DELEGATION_TOOLS and status == 200 and isinstance(body.get("result"), dict):
+        # Surface the handles the agent polls with (#610): the result is
+        # read from GET /api/coding/jobs/{job_id}.
+        body = {
+            **body,
+            "job_id": body["result"].get("job_id"),
+            "dev_thread_id": body["result"].get("dev_thread_id"),
+        }
+    return status, body
 
 
 @agent_router.post("/tasks", status_code=201)

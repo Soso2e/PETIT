@@ -363,13 +363,15 @@ flowchart TD
     Risk -->|no| Exec[brain.execute<br/>書き込みは effect receipt]
 ```
 
-## 外部エージェントトークンからのTool呼び出し（#590・#597・#602）
+## 外部エージェントトークンからのTool呼び出し（#590・#597・#602・#608・#610）
 
 恒常トークン（`petit_agent_...`）を持つ外部エージェントは、agent-bridge の Turn 束縛トークンの代わりに専用アダプタが発行する内部 Turn 経由で、同じ Tool 実行境界へ合流する。開放範囲はホワイトリスト（`TOOL_SCOPES`）にある書き込みTool全部と、タスク作成専用の互換エンドポイント。Tool の無い書き込み（会話・ジョブ取消）だけはスコープ付きRESTで開放し、会話Turnは非管理者モード（Tool不使用）で処理する。`GET /api/agent/tools` で、自トークンが呼べるToolのスキーマと委任許可リポジトリを参照できる。
 
 CLI委任（`propose_development_job` / `delegate_coding_task`）は追加の安全弁を通る: 呼び出し前にエージェントごとのリポジトリ許可リスト（管理者のみ設定・空なら委任不可）で対象を照合し、承認消費時にも再検証する。`delegate_coding_task` は公開 catalog 外のため、検証スキーマだけ Tool Registry から取得する（catalog 自体は不変）。調査モード（`research=true`）のジョブは隔離クローンでブランチを作らず、チェックなしで `completed` になり summary だけを回収する。
 
-委任の自動承認（#608）: 管理者がトークンに `auto_approve_delegation` フラグを付けている場合、開発モードの `delegate_coding_task` だけは承認待ちを作らずに実行へ進む。承認を飛ばす代わりに、承認消費時と同じ再検証（トークンの有効性・スコープ・許可リスト）をキュー入りの前に実施し、ブロックされれば実行せず Turn を `failed` で閉じる。自動承認での開始は監査 detail（`tool=delegate_coding_task auto_approved`）に残る。research モードと他の Tool は従来通り承認待ちになる。
+委任の自動承認（#608）: 管理者がトークンに `auto_approve_delegation` フラグを付けている場合、開発モードの `delegate_coding_task` だけは承認待ちを作らずに実行へ進む。承認を飛ばす代わりに、承認消費時と同じ再検証（トークンの有効性・スコープ・許可リスト）をキュー入りの前に実施し、ブロックされれば実行せず Turn を `failed` で閉じる。自動承認での開始は監査 detail（`tool=delegate_coding_task auto_approved`）に残る。research モードと他の Tool は従来通り承認待ちになる。`propose_development_job` は同じフラグで開始待ちを省き即 `queued` になる（#610）。
+
+外部トークンからの委任は依頼ごとに新しい開発スレッドを作り（`dev_thread_id` 指定時だけ同じリポジトリの既存スレッドを継続）、実行まで進んだ応答のトップレベルに `job_id` / `dev_thread_id` を返す（#610）。外部エージェントは `GET /api/coding/jobs/{job_id}` をポーリングして結果を回収する。
 
 Core再起動（`POST /api/agent/core/restart`、ピンポイントスコープ `core:restart`）は Turn / Tool 実行系を通らない運用操作で、管理者用と同じ `core_restart.requested` を立てるだけ。再起動で `running` ジョブが `interrupted` になり自動再実行されないため、実行系を占有するジョブ（`queued` / `running`）がある間は 409 で拒否する。ジョブの状態遷移そのものは変えない。
 
@@ -385,7 +387,8 @@ flowchart TD
     Adapter --> Gate{委任系Tool?<br/>propose / delegate}
     Gate -->|yes| Allow{許可リスト照合<br/>repository 解決 → allowed_repositories}
     Allow -->|不一致・未指定| Deny400[400<br/>Turn・承認待ちを作らない]
-    Allow -->|一致| Validate
+    Allow -->|一致| Thread[開発スレッドを決める<br/>dev_thread_id 指定 → 同リポジトリなら継続<br/>省略 → 新しい開発スレッド]
+    Thread --> Validate
     Gate -->|no| Validate[brain.schemas の公開 catalog<br/>JSON Schema 検証<br/>catalog外のホワイトリストToolは Registry で検証]
     Validate --> Risk{requires_confirmation?<br/>例: create_task は low_risk_write<br/>add_schedule は confirm_write}
     Risk -->|yes| Auto{delegate 開発モード かつ<br/>auto_approve_delegation フラグ有効?}
@@ -397,7 +400,9 @@ flowchart TD
     Risk -->|no| Exec[brain.execute<br/>effect receipt・Notion同期キュー等]
     Decide -->|承認| Exec
     Decide -->|却下 / トークン失効・スコープ喪失・許可リスト外し| Stop[実行せず Turn を終端<br/>承認消費時にトークン・スコープ・許可リストを再検証<br/>承認されたTool・引数だけを実行し Brain 継続はしない]
-    Exec --> Done[Turn を終端状態で閉じる<br/>検証・実行エラー時も failed で閉じる]
+    Exec --> Done[Turn を終端状態で閉じる<br/>検証・実行エラー時も failed で閉じる<br/>委任系は応答に job_id / dev_thread_id]
+    Done -->|委任系| Queue[(coding_jobs queued<br/>propose はフラグ無しなら proposed で開始待ち<br/>ディスパッチャが CLI を起動)]
+    Queue --> Poll[外部エージェントが<br/>GET /api/coding/jobs/job_id をポーリング<br/>summary / checks / branch を回収]
 ```
 
 ## Home ファイル Tool と Codex エージェントモード（v0.47.0開発版・#404）
