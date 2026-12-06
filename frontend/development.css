@@ -951,6 +951,15 @@ body .development-file-row:disabled { cursor: default; opacity: 1; }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+#development-thread-compose {
+  scroll-margin-bottom: 24px;
+}
+@media (max-width: 959px) {
+  #development-thread-compose {
+    scroll-margin-bottom: calc(var(--petit-bottom-nav-height, 78px) + 20px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .development-thread-card,
   .development-thread-card[data-pressing="true"]::after,
