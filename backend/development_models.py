@@ -218,7 +218,7 @@ def usage(*, allow_stale=True):
         return _probe_and_store(eligible, generation)
 
 
-def infer_model_key(provider, model=""):
+def infer_model_key(provider, model="", *, strict=False):
     """Infer a MODELS key from stored provider/model when selection_json lacks model_key."""
     model = str(model or "")
     for key, (item_provider, base_model, _) in MODELS.items():
@@ -226,10 +226,24 @@ def infer_model_key(provider, model=""):
             continue
         if model == base_model or model.startswith(base_model + "-"):
             return key
+    if strict:
+        return None
     for key, (item_provider, _, _) in MODELS.items():
         if item_provider == provider:
             return key
     return None
+
+
+def default_for_provider(provider: str, effort: str = "medium"):
+    """Return (model_key, model, selection) for a provider without probing CLI quotas."""
+    if effort not in EFFORTS:
+        raise ValueError("開発モデル・Effortを選択してください。")
+    key = DEFAULT_PROVIDER_MODEL_KEYS.get(provider)
+    if not key or key not in MODELS:
+        raise ValueError("開発用CLIを選択してください。")
+    resolved_provider, model, label = MODELS[key]
+    resolved_model = f"{model}-{effort}" if resolved_provider == "antigravity_cli" else model
+    return key, resolved_model, {"model_key": key, "label": label, "effort": effort}
 
 
 def select(key, effort, lightweight=False, *, preferred_model_key=None):
@@ -277,6 +291,7 @@ _PROVIDER_SUMMARY_ORDER = (
     ("codex", "Codex CLI", "codex_sol"),
     ("claude_code", "Claude Code", "claude_sonnet"),
 )
+DEFAULT_PROVIDER_MODEL_KEYS = {provider: model_key for provider, _, model_key in _PROVIDER_SUMMARY_ORDER}
 
 
 def provider_usage(quotas=None):

@@ -200,7 +200,7 @@ def test_develop_direct_reviews_committed_native_cli_changes(repository, client,
     jobs.git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "add test")
     observed = {}
 
-    def agent(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None):
+    def agent(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, note=None):
         assert provider == "codex" and resume is None
         check()
         observed["target"] = (target["model"], target["effort"])
@@ -226,7 +226,7 @@ def test_develop_direct_reviews_committed_native_cli_changes(repository, client,
 
 def _native_recorder(calls, sessions, *, refuse=()):
     """Synthetic native CLI: appends one line per run and reports a session ID."""
-    def agent(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None):
+    def agent(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, note=None):
         calls.append({"goal": goal, "workspace": workspace, "resume": resume})
         if resume in refuse:
             raise coding_agents.antigravity_cli_brain.CLIError("resume_unavailable", "synthetic")
@@ -721,7 +721,7 @@ def test_repository_extra_folders_lifecycle_and_job_context(repository, client, 
     # Running a git job passes extra_dirs to coding_agents.run_git and prompt
     seen = {}
 
-    def fake_run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=()):
+    def fake_run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=(), note=None):
         seen["goal"] = goal
         seen["extra_dirs"] = list(extra_dirs)
         return "完了"
@@ -773,7 +773,7 @@ def test_same_repository_waits_while_different_repositories_run_in_parallel(repo
     job_a2 = jobs.create_development("par-a2", str(repository), "A2", "codex_sol", direct=True)
     job_b1 = jobs.create_development("par-b1", str(repo2), "B1", "codex_sol", direct=True)
 
-    def fake_run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=()):
+    def fake_run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=(), note=None):
         with order_lock:
             execution_order.append(goal)
         if goal == "A1":
