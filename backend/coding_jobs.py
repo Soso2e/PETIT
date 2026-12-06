@@ -27,6 +27,14 @@ _wakeup = threading.Event()
 _worker = None
 _job_threads: dict[str, threading.Thread] = {}
 TERMINAL = {"completed", "failed", "cancelled", "interrupted", "ready_for_review", "checks_failed"}
+# Research jobs (#602): read-only investigation delegated via
+# delegate_coding_task(research=true). They run in an isolated clone of
+# HEAD, never create a branch, skip static checks and finish as
+# "completed" with only the summary collected.
+RESEARCH_GOAL_PREFIX = (
+    "【調査専用ジョブ】このジョブは読み取り専用の調査です。ファイルの作成・変更・削除、"
+    "commit、ブランチ作成は一切しないでください。コードと資料を読み、調査結果を日本語の要約で報告してください。\n\n"
+)
 _is_reserved = getattr(os.path, "isreserved", lambda value: Path(value).is_reserved())
 # States the owner has to act on or look at. The owner's own cancel and review completion are not announced.
 NOTICES = {
@@ -315,12 +323,12 @@ def list_jobs(thread_id=None):
     return [get(x) for x in ids]
 
 
-def create(request_id, repository, goal, provider, *, approved=False, task_id=None, project_id=None, base_commit=None, thread_id=None, turn_id=None):
+def create(request_id, repository, goal, provider, *, approved=False, task_id=None, project_id=None, base_commit=None, thread_id=None, turn_id=None, research=False):
     ensure_schema()
     if provider not in {"codex", "antigravity_cli", "claude_code"}:raise ValueError("開発用CLIを選択してください。")
     if not goal.strip() or len(goal) > 8000:raise ValueError("開発目的を1〜8000文字で指定してください。")
     root = validate_repository(require_repository(repository))
-    payload = json.dumps([str(root), goal, provider, task_id, project_id, base_commit, thread_id, turn_id], ensure_ascii=False)
+    payload = json.dumps([str(root), goal, provider, task_id, project_id, base_commit, thread_id, turn_id, bool(research)], ensure_ascii=False)
     digest = hashlib.sha256(payload.encode()).hexdigest()
     with db.write_transaction() as connection:
         previous = connection.execute("SELECT id,input_hash FROM coding_jobs WHERE request_id=?", (request_id,)).fetchone()
@@ -341,9 +349,14 @@ def create(request_id, repository, goal, provider, *, approved=False, task_id=No
         connection.execute("INSERT INTO coding_jobs(id,request_id,input_hash,task_id,project_id,repository,base_commit,provider,model,goal,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (job_id, request_id, digest, task_id, project_id, str(root), head, provider,
              brain_priority.target(provider).get("model") or "", goal, "queued" if approved else "proposed", now, now))
-        if thread_id:
+        selection = {"provider": provider, "direct": approved}
+        if research:
+            # The research flag rides in the route selection (the job's
+            # option record); run_job reads it from there.
+            selection["research"] = True
+        if thread_id or research:
             connection.execute("INSERT INTO coding_job_routes VALUES(?,?,?,?,?)",
-                               (job_id, thread_id, turn_id, "git", json.dumps({"provider": provider, "direct": approved}, ensure_ascii=False)))
+                               (job_id, thread_id, turn_id, "git", json.dumps(selection, ensure_ascii=False)))
     event(job_id, "queued" if approved else "proposed", "元checkoutの未コミット変更を含めず、HEADの専用コピーで作業します。")
     if thread_id:
         from . import development_threads
@@ -351,7 +364,7 @@ def create(request_id, repository, goal, provider, *, approved=False, task_id=No
             development_threads.register_conversation_thread(thread_id, str(root), title=goal[:120])
         except Exception as exc:
             log.warning("Failed to register develop thread for thread_id=%s: %s", thread_id, exc)
-    return {"job_id": job_id, "task_id": task_id, "created": True, "started": approved, "status": "queued" if approved else "proposed"}
+    return {"job_id": job_id, "task_id": task_id, "created": True, "started": approved, "status": "queued" if approved else "proposed", "research": bool(research)}
 
 
 def _latest_thread_selection(thread_id):
@@ -937,7 +950,10 @@ def _pc_action_context(job):
 
 def run_job(job_id):
     job = get(job_id)
-    modern = "mode" in job
+    research = bool((job.get("selection") or {}).get("research"))
+    # Research jobs always take the isolated-clone path below, even when
+    # a route row makes them look like modern (direct-repository) jobs.
+    modern = "mode" in job and not research
     pc = job.get("mode") == "pc"
     started = time.monotonic()
     checkout = None
@@ -977,15 +993,18 @@ def run_job(job_id):
             git(root, "clone", "--no-local", "--no-hardlinks", "--no-checkout", "--", str(root), str(workspace))
             git(workspace, "remote", "remove", "origin")
             git(workspace, "checkout", "--detach", job["base_commit"])
-            branch = "fix/petit-" + job_id[:12]
-            git(workspace, "checkout", "-b", branch)
+            if not research:
+                branch = "fix/petit-" + job_id[:12]
+                git(workspace, "checkout", "-b", branch)
         with db.get_connection() as connection:
             connection.execute("UPDATE coding_jobs SET workspace=?,branch=? WHERE id=?", (str(workspace), branch, job_id))
         job = get(job_id)
         event(job_id, "workspace_continued" if continued else "workspace_ready")
         target = brain_priority.target(job["provider"])
         if modern:
-            target.update(model=job["model"], effort=job["selection"]["effort"])
+            # Delegate-created routes may carry no effort in their
+            # selection; fall back instead of failing the job on it.
+            target.update(model=job["model"], effort=job["selection"].get("effort") or "medium")
 
         def progress(kind, detail=""):
             event(job_id, kind, detail)
@@ -1017,7 +1036,12 @@ def run_job(job_id):
                 event(job_id, "session_restarted")
                 summary = native(None)
         else:
-            goal = development_context(job, extra_dirs=extra_dirs) if modern else (job["goal"] + _extra_dirs_note(extra_dirs))
+            if research:
+                goal = RESEARCH_GOAL_PREFIX + job["goal"] + _extra_dirs_note(extra_dirs)
+            elif modern:
+                goal = development_context(job, extra_dirs=extra_dirs)
+            else:
+                goal = job["goal"] + _extra_dirs_note(extra_dirs)
             if pc:
                 pc_context = _pc_action_context(job)
                 if pc_context:
@@ -1031,11 +1055,12 @@ def run_job(job_id):
                 else:
                     summary = coding_agents.run(*args)
         check()
-        validation = {"ok": True, "tests": "not_run"} if pc else checks(workspace, job["base_commit"]) if modern else checks(workspace)
+        validation = {"ok": True, "tests": "not_run"} if pc or research else checks(workspace, job["base_commit"]) if modern else checks(workspace)
         if modern and not pc:
             validation["tests"] = "not_verified"
         pending = pc and any(action["status"] == "proposed" for action in get(job_id)["actions"])
-        status = "waiting_approval" if pending else "ready_for_review" if validation["ok"] else "checks_failed"
+        # Research jobs collect only the summary: no review gate.
+        status = "waiting_approval" if pending else "completed" if research else "ready_for_review" if validation["ok"] else "checks_failed"
         finish(job_id, status, summary=summary, checks=validation)
     except InterruptedError as exc:finish(job_id, "cancelled", error=str(exc))
     except Exception as exc:
