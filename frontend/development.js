@@ -50,6 +50,7 @@
   function closeProgress(element) {
     progressStreams.get(element)?.close();
     progressStreams.delete(element);
+    delete element.dataset.progressStream;
   }
 
   if (typeof MutationObserver === "function") {
@@ -123,7 +124,10 @@
     const useStreaming = Boolean(options.streamReply && replyBox && window.PetitChatMotion?.createStreamingController);
     const labelFor = ({ status, phase, tool }) => {
       if (status === "running" && tool) return "ツール実行中: " + tool + "…";
-      return (status === "running" && (retryPhases[phase] || phases[phase])) || states[status] || "";
+      if (status === "running" || status === "merging") {
+        return retryPhases[phase] || phases[phase] || states[status] || "";
+      }
+      return states[status] || "";
     };
     const initialLabel = labelFor({ status: job.status, phase: job.events?.at(-1)?.kind });
     const streamCtrl = (useStreaming && active.has(job.status))
@@ -149,6 +153,7 @@
     if (!streamCtrl) update({ status: job.status, phase: job.events?.at(-1)?.kind });
     if (!active.has(job.status) || typeof EventSource !== "function") return;
     closeProgress(element);
+    element.dataset.progressStream = "true";
     const stream = new EventSource("/api/coding/jobs/" + encodeURIComponent(job.id) + "/stream");
     progressStreams.set(element, stream);
     const finishIfDone = (status) => {
@@ -1332,7 +1337,7 @@
     const message = append(streamHost, "div", "");
     message.className = "message-body development-thread-body";
     const trace = createTrace(append(reply, "div", ""));
-    if (active.has(job.status)) {
+    if (active.has(job.status) && job.status !== "merging") {
       watchProgress(message, job, refreshThread, { replyBox: streamHost, trace, streamReply: true, onStatus });
     } else {
       renderReplyBody(message, job);
@@ -1357,6 +1362,24 @@
         createTrace(append(traceDetails, "div", "")).update(undefined, traces.map((ev) =>
           ev.kind === "cli_tool" ? ev.detail : (retryPhases[ev.kind] || phases[ev.kind] || ev.kind) + ": " + ev.detail), false);
       }
+    }
+    if (job.status === "merging") {
+      const panel = append(entry, "section", "");
+      panel.className = "development-review development-merging";
+      const bar = append(panel, "div", "");
+      bar.className = "development-review-bar";
+      const text = append(bar, "div", "");
+      append(text, "strong", states.merging);
+      const phaseEl = append(text, "span", "");
+      phaseEl.className = "development-merge-phase";
+      if (job.pr?.url) {
+        const prLink = append(text, "a", "PR #" + (job.pr.number || "") + " を開く");
+        prLink.className = "development-pr-link";
+        prLink.href = job.pr.url;
+        prLink.target = "_blank";
+        prLink.rel = "noopener noreferrer";
+      }
+      watchProgress(phaseEl, job, refreshThread, { onStatus });
     }
     const review = job.status === "ready_for_review";
     if (review) {
@@ -1458,7 +1481,7 @@
           continue;
         }
         const nextSig = turnJobSignature(job);
-        const isStreamingNow = active.has(job.status) && progressStreams.has(currentEl?.querySelector(".development-thread-body"));
+        const isStreamingNow = active.has(job.status) && Boolean(currentEl?.querySelector("[data-progress-stream='true']"));
         if (isStreamingNow || currentEl?.dataset.jobSig === nextSig) {
           continue;
         }

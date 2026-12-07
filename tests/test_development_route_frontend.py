@@ -199,3 +199,13 @@ def test_develop_review_panel_shows_ci_merge_button_when_merge_ready():
     assert '"merging"' in activity
     island = read("components/petit-island-status.js")
     assert "'merging'" in island
+
+
+def test_develop_merging_preserves_reply_and_shows_phase_progress():
+    script = read("development.js")
+    assert 'if (status === "running" || status === "merging")' in script
+    assert 'if (active.has(job.status) && job.status !== "merging")' in script
+    assert 'if (job.status === "merging")' in script
+    assert "development-merge-phase" in script
+    assert 'element.dataset.progressStream = "true"' in script
+    assert 'currentEl?.querySelector("[data-progress-stream=\'true\']")' in script
