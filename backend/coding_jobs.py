@@ -711,6 +711,8 @@ def _restore_review_after_merge_error(job_id: str, pr: dict, message: str) -> No
             (message[:1000], json.dumps(checks_data, ensure_ascii=False), db.now_iso(), job_id),
         )
     event(job_id, "pr_merge_failed", message[:400])
+    if not str(message or "").startswith("CI確認・マージを中断"):
+        _notify_merge_result(job_id, merged=False, detail=message)
 
 
 def _complete_merged_job(job_id: str, pr: dict) -> None:
@@ -725,6 +727,7 @@ def _complete_merged_job(job_id: str, pr: dict) -> None:
         connection.execute("UPDATE coding_jobs SET cancel_requested=0 WHERE id=?", (job_id,))
     finish(job_id, "completed", summary=job["summary"], checks=checks_data, error=None)
     mark_task_done(job)
+    _notify_merge_result(job_id, merged=True)
 
 
 def _evaluate_pr_checks(workspace: Path, pr_number: int) -> tuple[str, str]:
@@ -949,6 +952,40 @@ def turn_development_notice(request_id: str, reply: str) -> str:
     return f"\n\n（開発スレッド: `{dev_thread_id}` / ジョブ: `{job_id}` — 完了したらお知らせします）"
 
 
+def _development_notice_url(job_id: str) -> str:
+    with db.get_connection() as connection:
+        route = connection.execute("SELECT thread_id FROM coding_job_routes WHERE job_id=?", (job_id,)).fetchone()
+    url = "/static/universe.html?view=development"
+    if route and route["thread_id"]:
+        url += "&dev_thread=" + quote(route["thread_id"], safe="")
+    return url
+
+
+def _notify_merge_result(job_id: str, *, merged: bool, detail: str = "") -> None:
+    """Announce the outcome of CI-checked merge (both success and CI/merge failure)."""
+    try:
+        from . import notifications
+
+        if merged:
+            title = "開発ジョブ: マージしました"
+            body = "PRをマージして完了しました。PETITのDevelopから確認できます。"
+        else:
+            compact = " ".join(str(detail or "").split())[:140]
+            if compact.startswith("CIチェックが失敗しました"):
+                title = "開発ジョブ: CI失敗のためマージできませんでした"
+            else:
+                title = "開発ジョブ: マージできませんでした"
+            body = f"{compact} PETITのDevelopを開いて確認してください。" if compact else "CI確認後マージに失敗しました。PETITのDevelopを開いて確認してください。"
+        notifications.dispatch_notification(
+            category="development",
+            title=title,
+            body=body,
+            url=_development_notice_url(job_id),
+        )
+    except Exception:  # noqa: BLE001 - a missing notification never changes the job's state
+        log.exception("development merge notification unavailable job=%s", job_id)
+
+
 def notify(job_id, status):
     """Announce a job that needs the owner. The text carries no goal, path or CLI output."""
     _enqueue_discord_notice(job_id, status)
@@ -956,15 +993,10 @@ def notify(job_id, status):
         return
     try:
         from . import notifications
-        with db.get_connection() as connection:
-            route = connection.execute("SELECT thread_id FROM coding_job_routes WHERE job_id=?", (job_id,)).fetchone()
-        url = "/static/universe.html?view=development"
-        if route and route["thread_id"]:
-            url += "&dev_thread=" + quote(route["thread_id"], safe="")
         notifications.dispatch_notification(
             category="development", title=NOTICES[status],
             body="PETITのDevelopを開いて判断してください。" if status == "waiting_approval"
-            else "PETITのDevelopを開くと結果を確認できます。", url=url)
+            else "PETITのDevelopを開くと結果を確認できます。", url=_development_notice_url(job_id))
     except Exception:  # noqa: BLE001 - a missing notification never changes the job's state
         log.exception("development notification unavailable job=%s", job_id)
 

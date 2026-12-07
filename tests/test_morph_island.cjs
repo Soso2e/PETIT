@@ -356,6 +356,23 @@ test('petit-island-status prioritizes ephemeral chat/voice, coding jobs, notific
   assert.equal(mascotNotices.length, countBeforeRepoll + 1);
   assert.equal(mascotNotices.at(-1).text, '夕礼: 17時から開始 ほか1件');
 
+  // CI-merge outcome notifications in category=development still surface through the Island and mascot bubble.
+  mockFetchData['/api/notifications/events?state=unread&limit=10'].events = [
+    { id: 6, category: 'development', title: '開発ジョブ: マージしました', body: 'PRをマージして完了しました。', created_at: now },
+  ];
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(islandEl.dataset.state, 'notification');
+  assert.equal(mascotNotices.at(-1).options?.emotion, 'joy');
+  assert.match(mascotNotices.at(-1).text, /^開発ジョブ: マージしました:/);
+
+  mockFetchData['/api/notifications/events?state=unread&limit=10'].events = [
+    { id: 7, category: 'development', title: '開発ジョブ: CI失敗のためマージできませんでした', body: 'CIチェックが失敗しました: pytest', created_at: now },
+  ];
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(islandEl.dataset.state, 'notification');
+  assert.equal(mascotNotices.at(-1).options?.emotion, 'worried');
+  assert.match(mascotNotices.at(-1).text, /CI失敗のためマージできませんでした/);
+
   ctx.window.PetitIslandStatus.destroy();
 });
 
