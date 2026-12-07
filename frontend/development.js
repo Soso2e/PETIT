@@ -2,12 +2,13 @@
   "use strict";
   const states = {
     proposed: "開始前の確認", queued: "順番待ち", running: "CLIが作業中",
+    merging: "CI確認・マージ中",
     waiting_approval: "PC操作の承認待ち", ready_for_review: "レビュー待ち",
     checks_failed: "チェック失敗", cancelled: "取消済み", failed: "失敗",
     interrupted: "再起動で中断", completed: "レビュー完了",
   };
   const operations = { write: "書き込み", move: "移動", delete: "削除", command: "コマンド実行" };
-  const active = new Set(["queued", "running"]);
+  const active = new Set(["queued", "running", "merging"]);
   const noticed = new Set(["ready_for_review", "failed", "checks_failed", "interrupted"]);
   const $ = (id) => document.getElementById(id);
   const phases = {
@@ -30,6 +31,11 @@
     resumed_after_approval: "承認された操作を実行して再開しました",
     cli_tool: "CLIがツールを実行中…",
     repository_check: "テスト・検査結果を受け取りました",
+    merging: "CI確認・マージを開始しました",
+    ci_checking: "PRのCIを確認中…",
+    pr_merging: "PRをマージ中…",
+    pr_merged: "PRをマージしました",
+    pr_merge_failed: "CI確認またはマージに失敗しました",
   };
   const retryPhases = {
     model_retry_timeout: "CLIが時間内に終了せず、応答を再試行中…",
@@ -433,6 +439,13 @@
       decide("/cancel", job.cancel_requested ? "取消要求済み" : "ジョブを止める").disabled = Boolean(job.cancel_requested);
     }
     if (job.status === "ready_for_review" && !compact && !external) {
+      if (job.merge_ready) {
+        button(actions, "CI確認後マージ", async () => {
+          await api(route + "/merge", "POST");
+          notifyIsland();
+          await refresh();
+        }, onError).className = "development-primary";
+      }
       button(actions, "レビュー完了", async () => {
         await api(route + "/complete", "POST");
         notifyIsland();
@@ -546,7 +559,10 @@
     const date = Date.parse(value || "");
     return Number.isFinite(date) ? new Date(date).toLocaleString("ja-JP") : "時刻不明";
   };
-  const statusLabel = (status) => states[status] || status || "未開始";
+  const statusLabel = (status, job = null) => {
+    if (status === "completed" && job?.pr?.state === "MERGED") return "マージ完了";
+    return states[status] || status || "未開始";
+  };
   const shorten = (value, limit = 140) => String(value || "").slice(0, limit);
   const empty = (parent, message) => parent.replaceChildren(append(document.createDocumentFragment(), "p", message));
   let repositories = [];
@@ -1308,8 +1324,8 @@
     reply.className = "development-thread-reply";
     const metaRow = append(reply, "div", "");
     metaRow.className = "development-thread-reply-meta";
-    const metaLabel = append(metaRow, "strong", [job.provider || "CLI", statusLabel(job.status)].join(" · "));
-    const onStatus = (status) => { metaLabel.textContent = [job.provider || "CLI", statusLabel(status)].join(" · "); };
+    const metaLabel = append(metaRow, "strong", [job.provider || "CLI", statusLabel(job.status, job)].join(" · "));
+    const onStatus = (status) => { metaLabel.textContent = [job.provider || "CLI", statusLabel(status, job)].join(" · "); };
     append(metaRow, "small", timestamp(job.updated_at)).className = "development-muted";
     const streamHost = append(reply, "div", "");
     streamHost.className = "development-thread-stream";
@@ -1351,17 +1367,37 @@
       bar.className = "development-review-bar";
       const text = append(bar, "div", "");
       append(text, "strong", "レビュー待ち");
-      append(text, "span", "変更内容を確認して、問題なければ完了にしてください。");
+      append(text, "span", job.merge_ready
+        ? "PRが作成されています。CIを確認してマージするか、レビュー完了にしてください。"
+        : "変更内容を確認して、問題なければ完了にしてください。");
+      if (job.pr?.url) {
+        const prLink = append(text, "a", "PR #" + (job.pr.number || "") + " を開く");
+        prLink.className = "development-pr-link";
+        prLink.href = job.pr.url;
+        prLink.target = "_blank";
+        prLink.rel = "noopener noreferrer";
+      }
       const notice = document.createElement("p");
       notice.className = "development-review-notice";
       notice.setAttribute("role", "status");
+      if (job.error) notice.textContent = job.error;
       const onError = (value) => { notice.textContent = value; };
-      const done = button(bar, "レビュー完了", async () => {
+      const actions = append(bar, "div", "");
+      actions.className = "development-review-actions";
+      if (job.merge_ready) {
+        const mergeBtn = button(actions, "CI確認後マージ", async () => {
+          await api("/jobs/" + encodeURIComponent(job.id) + "/merge", "POST");
+          notifyIsland();
+          await refreshThread();
+        }, onError);
+        mergeBtn.className = "development-primary";
+      }
+      const done = button(actions, "レビュー完了", async () => {
         await api("/jobs/" + encodeURIComponent(job.id) + "/complete", "POST");
         notifyIsland();
         await refreshThread();
       }, onError);
-      done.className = "development-primary";
+      if (!job.merge_ready) done.className = "development-primary";
       if (job.workspace) mountChanges(panel, job, onError, true);
       panel.append(notice);
     }

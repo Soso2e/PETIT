@@ -5,7 +5,7 @@
 
   const summarize = (payload) => {
     const statuses = new Set([
-      "proposed", "queued", "running", "ready_for_review", "checks_failed",
+      "proposed", "queued", "running", "merging", "ready_for_review", "checks_failed",
       "completed", "failed", "cancelled", "interrupted",
     ]);
     return {
@@ -58,6 +58,7 @@
     proposed: "確認待ち",
     queued: "実行待ち",
     running: "実行中（DB記録）",
+    merging: "CI確認・マージ中",
     ready_for_review: "差分レビュー待ち",
     checks_failed: "静的チェック失敗",
     completed: "レビュー完了",
