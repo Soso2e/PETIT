@@ -411,3 +411,109 @@ def test_thread_continuation_inherits_latest_job_model_and_effort_and_falls_back
     assert fifth.json()["provider"] == "antigravity_cli"
     assert fifth.json()["selection"]["model_key"] == "antigravity_hydrogen"
     assert fifth.json()["selection"]["effort"] == "low"
+
+
+def test_day_stats_and_workspace_today_counts(repository, client, development_quota):
+    from datetime import datetime, timedelta, timezone
+    from backend import coding_jobs, db, development_threads
+
+    admin(client)
+    root = str(repository)
+    jst = timezone(timedelta(hours=9))
+    now_jst = datetime.now(jst)
+    today_str = now_jst.date().isoformat()
+    yesterday_str = (now_jst.date() - timedelta(days=1)).isoformat()
+
+    # 1. Completed job today (120 seconds execution)
+    j1 = coding_jobs.create_development("stats-req-1", root, "完了ジョブ", "codex_sol", direct=True)
+    # 2. Queued job today (0 seconds execution so far, but counted as submitted)
+    j2 = coding_jobs.create_development("stats-req-2", root, "待機ジョブ", "codex_sol", direct=True)
+    # 3. Cancelled job today (excluded)
+    j3 = coding_jobs.create_development("stats-req-3", root, "キャンセルジョブ", "codex_sol", direct=True)
+    # 4. Proposed job today (excluded)
+    j4 = coding_jobs.create_development("stats-req-4", root, "提案ジョブ", "codex_sol", direct=False)
+
+    start_dt = datetime(now_jst.year, now_jst.month, now_jst.day, 10, 0, 0, tzinfo=jst)
+    end_dt = start_dt + timedelta(seconds=120)
+    today_iso = start_dt.astimezone(timezone.utc).isoformat()
+    end_iso = end_dt.astimezone(timezone.utc).isoformat()
+
+    with db.write_transaction() as connection:
+        connection.execute(
+            "UPDATE coding_jobs SET status='completed', created_at=?, updated_at=? WHERE id=?",
+            (today_iso, end_iso, j1["id"]),
+        )
+        connection.execute(
+            "INSERT INTO coding_job_events(job_id, kind, detail, created_at) VALUES(?, 'running', '', ?)",
+            (j1["id"], today_iso),
+        )
+        connection.execute(
+            "INSERT INTO coding_job_events(job_id, kind, detail, created_at) VALUES(?, 'completed', '', ?)",
+            (j1["id"], end_iso),
+        )
+        connection.execute(
+            "UPDATE coding_jobs SET created_at=?, updated_at=? WHERE id=?",
+            (today_iso, today_iso, j2["id"]),
+        )
+        connection.execute(
+            "UPDATE coding_jobs SET status='cancelled', created_at=?, updated_at=? WHERE id=?",
+            (today_iso, today_iso, j3["id"]),
+        )
+        connection.execute(
+            "UPDATE coding_jobs SET created_at=?, updated_at=? WHERE id=?",
+            (today_iso, today_iso, j4["id"]),
+        )
+
+    ws_res = client.get("/api/coding/workspaces")
+    assert ws_res.status_code == 200
+    repo_info = ws_res.json()["repositories"][0]
+    assert repo_info["today_job_count"] == 2
+    assert repo_info["today_duration_seconds"] == 120
+
+    stats_res = client.get("/api/coding/stats/day")
+    assert stats_res.status_code == 200
+    stats = stats_res.json()
+    assert stats["date"] == today_str
+    assert stats["job_count"] == 2
+    assert stats["completed_count"] == 1
+    assert stats["running_count"] == 1
+    assert stats["failed_count"] == 0
+    assert stats["total_seconds"] == 120
+    assert len(stats["repositories"]) == 1
+    assert stats["repositories"][0]["repository"] == root
+    assert stats["repositories"][0]["job_count"] == 2
+    assert stats["repositories"][0]["total_seconds"] == 120
+
+    # Yesterday should have 0 jobs and 0 seconds
+    y_res = client.get(f"/api/coding/stats/day?date={yesterday_str}")
+    assert y_res.status_code == 200
+    assert y_res.json()["job_count"] == 0
+    assert y_res.json()["total_seconds"] == 0
+
+    # Invalid date format returns 400
+    bad_res = client.get("/api/coding/stats/day?date=not-a-date")
+    assert bad_res.status_code == 400
+
+    # Midnight clipping check: 23:59:00 -> 00:02:00 JST (60s on day1, 120s on day2)
+    j_cross = coding_jobs.create_development("stats-req-cross", root, "日またぎジョブ", "codex_sol")
+    d1_start = datetime(2026, 11, 1, 23, 59, 0, tzinfo=jst)
+    d2_end = datetime(2026, 11, 2, 0, 2, 0, tzinfo=jst)
+    with db.write_transaction() as connection:
+        connection.execute(
+            "UPDATE coding_jobs SET status='completed', created_at=?, updated_at=? WHERE id=?",
+            (d1_start.astimezone(timezone.utc).isoformat(), d2_end.astimezone(timezone.utc).isoformat(), j_cross["id"]),
+        )
+        connection.execute(
+            "INSERT INTO coding_job_events(job_id, kind, detail, created_at) VALUES(?, 'running', '', ?)",
+            (j_cross["id"], d1_start.astimezone(timezone.utc).isoformat()),
+        )
+        connection.execute(
+            "INSERT INTO coding_job_events(job_id, kind, detail, created_at) VALUES(?, 'completed', '', ?)",
+            (j_cross["id"], d2_end.astimezone(timezone.utc).isoformat()),
+        )
+    s1 = development_threads.day_stats("2026-11-01", now=d2_end)
+    s2 = development_threads.day_stats("2026-11-02", now=d2_end)
+    assert s1["job_count"] == 1
+    assert s1["total_seconds"] == 60
+    assert s2["job_count"] == 0
+    assert s2["total_seconds"] == 120

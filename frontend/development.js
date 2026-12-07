@@ -1113,6 +1113,15 @@
     renderThreadList(response.threads, target, "repo:" + repository);
   }
 
+  function repositoryActivityLevel(count) {
+    const n = Number(count) || 0;
+    if (n <= 0) return 0;
+    if (n === 1) return 1;
+    if (n <= 3) return 2;
+    if (n <= 6) return 3;
+    return 4;
+  }
+
   function renderRepositories() {
     const list = $("development-repositories");
     list.replaceChildren();
@@ -1125,6 +1134,12 @@
       const control = append(list, "button", "");
       control.type = "button";
       control.className = "development-repository-card";
+      const todayJobs = Math.max(0, Number(root.today_job_count) || 0);
+      const level = repositoryActivityLevel(todayJobs);
+      control.dataset.activityLevel = String(level);
+      if (todayJobs > 0) {
+        control.title = `今日の開発: ${todayJobs}件`;
+      }
       const heading = append(control, "strong", root.name || root.path);
       const arrow = append(heading, "span", " ›");
       arrow.setAttribute("aria-hidden", "true");
@@ -1135,6 +1150,9 @@
         root.changed == null ? "変更 未確認" : "変更 " + root.changed + "件",
         "会話 " + root.thread_count + "件",
       ];
+      if (todayJobs > 0) {
+        parts.push("今日 " + todayJobs + "件");
+      }
       if ((root.extra_folders || []).length) {
         parts.push("追加フォルダ " + root.extra_folders.length + "件");
       }
