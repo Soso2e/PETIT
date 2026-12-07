@@ -81,6 +81,7 @@
 
   function place() {
     holder.style.transform = `translate3d(${Math.round(st.x)}px, ${Math.round(st.y)}px, 0)`;
+    if (bubble?.classList.contains('pmw-show')) alignBubble();
   }
 
   // ボタン・入力欄・リンク・3D表示などの上には立たない。
@@ -298,12 +299,41 @@
     if (Math.abs(ground - st.y) > 0.5 || x !== st.x) { st.x = x; st.y = ground; place(); st.ring.px = st.x; st.ring.py = st.y; }
   }
 
-  function say(text, ms = 2400) {
-    if (!bubble || !text) return;
-    bubble.textContent = text;
+  function alignBubble() {
+    if (!bubble) return;
+    const width = bubble.offsetWidth || Math.min(260, Math.max(80, bubble.textContent.length * 12 + 22));
+    const center = st.x + size() / 2;
+    const margin = 8;
+    const maxW = Math.max(margin * 2, window.innerWidth || 0);
+    let shift = 0;
+    if (center - width / 2 < margin) shift = margin - (center - width / 2);
+    else if (center + width / 2 > maxW - margin) shift = (maxW - margin) - (center + width / 2);
+    const maxShift = Math.max(0, width / 2 - 14);
+    shift = Math.max(-maxShift, Math.min(maxShift, Math.round(shift)));
+    bubble.style.setProperty('--pmw-bubble-shift', `${shift}px`);
+  }
+
+  function say(text, msOrOptions = 2400) {
+    if (!bubble || !text) return false;
+    const opts = typeof msOrOptions === 'object' && msOrOptions !== null ? msOrOptions : { ms: msOrOptions };
+    const ms = Number.isFinite(opts.ms) ? opts.ms : (opts.notice ? 6500 : 2400);
+    bubble.textContent = String(text);
+    bubble.classList.toggle('pmw-bubble--notice', Boolean(opts.notice));
+    alignBubble();
     bubble.classList.add('pmw-show');
+    if (opts.notice && st.petit === 'sleep') wake();
+    if (opts.emotion && opts.action && st.mode !== 'dragging' && st.mode !== 'falling') {
+      mascot?.react(opts.emotion, opts.action, opts.reactMs ?? 700);
+    }
     clearTimeout(st.bubbleTimer);
-    st.bubbleTimer = setTimeout(() => bubble.classList.remove('pmw-show'), ms);
+    st.bubbleTimer = setTimeout(() => {
+      bubble.classList.remove('pmw-show', 'pmw-bubble--notice');
+    }, ms);
+    return true;
+  }
+
+  function notify(text, options = {}) {
+    return say(text, { ms: 6500, notice: true, emotion: 'curious', action: 'hop', reactMs: 700, ...options });
   }
 
   function setPetit(name) {
@@ -629,6 +659,7 @@
       const tab = event.target instanceof Element ? event.target.closest('[data-view="settings"]') : null;
       if (tab) queueMicrotask(installSettingsCard);
     }, true);
+    window.dispatchEvent(new CustomEvent('petit:mascot-web-ready'));
   }
 
   window.PetitMascotWeb = Object.freeze({
@@ -636,6 +667,7 @@
     setPrefs,
     mascot: () => mascot,
     say,
+    notify,
   });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
   else boot();

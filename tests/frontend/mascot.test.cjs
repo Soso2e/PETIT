@@ -290,4 +290,23 @@ test('dragging and releasing with momentum throws the web mascot with wall bounc
   assert.equal(droppedPos.x, stillPos.x, 'stationary release should drop straight down');
   assert.ok(droppedPos.y > stillPos.y + 100, 'stationary release should fall to the floor');
   assert.ok(mascotState.reactions.some((r) => r.a === 'land'), 'expected mascot to land after straight drop');
+
+  // 3) notify() は吹き出しを通知スタイルで表示し、画面右端でははみ出さないよう左へ寄せる
+  mascotState.reactions.length = 0;
+  const bubble = holder.children[0];
+  bubble.offsetWidth = 220;
+  const spoken = sandbox.window.PetitMascotWeb.notify('10分後に予定: チームミーティング');
+  assert.equal(spoken, true);
+  assert.equal(bubble.textContent, '10分後に予定: チームミーティング');
+  assert.equal(bubble.classList.contains('pmw-show'), true);
+  assert.equal(bubble.classList.contains('pmw-bubble--notice'), true);
+  assert.ok(mascotState.reactions.some((r) => r.e === 'curious' && r.a === 'hop'), 'expected hop reaction on notify');
+  // 画面右端近くへ置いた状態で吹き出しを出すと、左方向(負値)にシフトして画面内に収める
+  holder.dispatch('pointerdown', { button: 0, pointerId: 3, clientX: 740, clientY: 500 });
+  nowMs += 16; holder.dispatch('pointermove', { pointerId: 3, clientX: 780, clientY: 500 });
+  nowMs += 200;
+  holder.dispatch('pointerup', { pointerId: 3, clientX: 780, clientY: 500 });
+  sandbox.window.PetitMascotWeb.notify('右端での通知テストメッセージ');
+  const shift = parseFloat(bubble.style.getPropertyValue('--pmw-bubble-shift'));
+  assert.ok(Number.isFinite(shift) && shift < 0, `expected negative bubble shift near right edge, got ${shift}`);
 });
