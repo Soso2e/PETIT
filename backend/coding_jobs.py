@@ -819,7 +819,8 @@ def toolbox(job, check, catalog=None):
                 return result
             if name == "read_pc_file":
                 source = development_pc.host_path(arguments["path"], root)
-                result = {"content": development_pc.read_bytes(source, 256000).decode("utf-8-sig")}
+                text = development_pc.read_bytes(source, 256000).decode("utf-8-sig")
+                result = _slice_read_content(text, arguments.get("start_line"), arguments.get("end_line"))
                 event(job["id"], name, str(source))
                 return result
             if name == "copy_pc_file_to_workspace":
@@ -841,7 +842,8 @@ def toolbox(job, check, catalog=None):
                 if path.stat().st_size > 256000:raise ValueError("file_too_large")
                 content = development_pc.read_bytes(path, 256000)
                 read.add(path)
-                result = {"content": content.decode("utf-8-sig"), "sha256": hashlib.sha256(content).hexdigest()}
+                result = _slice_read_content(content.decode("utf-8-sig"), arguments.get("start_line"), arguments.get("end_line"))
+                result["sha256"] = hashlib.sha256(content).hexdigest()
             else:
                 for ancestor in (path.parent, *path.parent.parents):
                     instruction = ancestor / "AGENTS.md"
@@ -986,11 +988,20 @@ def development_context(job, continued=None, resumed=False, extra_dirs=()):
     if not rows:
         return job["goal"] + extra_note
     history = []
-    for row in reversed(rows):
+    # Keep the newest 2 jobs detailed and compact older turns to avoid unbounded prompt growth.
+    recent_boundary = max(0, len(rows) - 2)
+    for idx, row in enumerate(reversed(rows)):
+        summary_text = row["summary"] or row["error"] or "結果未確認"
+        if idx < recent_boundary:
+            goal_text = " ".join(row["goal"].split())[:180]
+            result_text = " ".join(summary_text.split())[:240]
+        else:
+            goal_text = row["goal"][:500]
+            result_text = summary_text[:800]
         history.append(
             "CLI=" + row["provider"] + " / 状態=" + row["status"] +
-            "\n依頼: " + row["goal"][:900] +
-            "\n結果: " + (row["summary"] or row["error"] or "結果未確認")[:1200]
+            "\n依頼: " + goal_text +
+            "\n結果: " + result_text
         )
     note = ("重要: この作業領域は同じスレッドの前回ジョブから引き継いでいます。前回までの編集とcommitが残っています。"
             if continued and not continued.get("head_moved") else
@@ -1005,25 +1016,53 @@ def development_context(job, continued=None, resumed=False, extra_dirs=()):
     )
 
 
+def _slice_read_content(text, start_line=None, end_line=None):
+    if start_line is None and end_line is None:
+        return {"content": text}
+    lines = text.splitlines(keepends=True)
+    total = len(lines)
+    start = max(1, int(start_line or 1))
+    end = min(total, int(end_line or total)) if total else 0
+    if start > end or total == 0:
+        return {"content": "", "start_line": start, "end_line": end, "total_lines": total}
+    return {
+        "content": "".join(lines[start - 1:end]),
+        "start_line": start,
+        "end_line": end,
+        "total_lines": total,
+        "truncated": start > 1 or end < total,
+    }
+
+
 def _pc_action_context(job):
     actions = [a for a in job.get("actions") or [] if a["status"] in {"applied", "rejected", "unknown"}]
     if not actions:
         return ""
+    window = actions[-8:]
+    detail_from = max(0, len(window) - 2)
     lines = ["【承認・実行済みのPC操作結果】"]
-    for item in actions[-8:]:
+    for idx, item in enumerate(window):
         op = item["operation"]
         status = item["status"]
         params = item.get("parameters") or {}
         if op == "command":
             argv = " ".join(str(x) for x in (params.get("argv") or []))
-            lines.append(f"- [command] status={status} argv={argv}")
             res = item.get("result") or {}
+            if idx < detail_from:
+                out_len = len(str(res.get("stdout") or ""))
+                err_len = len(str(res.get("stderr") or ""))
+                rc = res.get("returncode") if res else None
+                lines.append(f"- [command] status={status} rc={rc} argv={argv[:160]} (stdout={out_len}ch, stderr={err_len}ch)")
+                continue
+            lines.append(f"- [command] status={status} argv={argv}")
             if res:
                 lines.append(f"  returncode: {res.get('returncode')}")
                 if res.get("stdout"):
-                    lines.append("  stdout:\n" + str(res["stdout"])[:12000])
+                    clipped_out, _ = coding_agents._clip_head_tail(str(res["stdout"]), 2000, 4000)
+                    lines.append("  stdout:\n" + clipped_out)
                 if res.get("stderr"):
-                    lines.append("  stderr:\n" + str(res["stderr"])[:4000])
+                    clipped_err, _ = coding_agents._clip_head_tail(str(res["stderr"]), 800, 1700)
+                    lines.append("  stderr:\n" + clipped_err)
         else:
             lines.append(f"- [{op}] status={status} path={params.get('path', '')}")
     lines.append("上記の実行結果を確認し、元の依頼の調査・作業を続けて最終回答を日本語で報告してください。")

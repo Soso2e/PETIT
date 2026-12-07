@@ -865,3 +865,50 @@ def test_update_queued_job_goal_api_and_conflicts(client, repository, developmen
     jobs.cancel(j2)
     cancelled_res = client.patch(f"/api/coding/jobs/{j2}", json={"goal": "取消後は変更不可"})
     assert cancelled_res.status_code == 409
+
+
+def test_pc_action_context_compacts_older_commands_and_bounds_output():
+    job = {
+        "actions": [
+            {"operation": "command", "status": "applied", "parameters": {"argv": ["echo", f"cmd{i}"]},
+             "result": {"returncode": 0, "stdout": f"OUT{i}_" + ("x" * 9000), "stderr": ""}}
+            for i in range(4)
+        ]
+    }
+    text = jobs._pc_action_context(job)
+    # Older 2 actions (0, 1) are summarized on one line without stdout body.
+    assert "cmd0 (stdout=" in text
+    assert "cmd1 (stdout=" in text
+    assert "OUT0_" not in text
+    assert "OUT1_" not in text
+    # Recent 2 actions (2, 3) retain clipped stdout.
+    assert "OUT2_" in text
+    assert "OUT3_" in text
+    assert "中略" in text
+
+
+def test_slice_read_content_and_read_pc_file_line_range(tmp_path, monkeypatch):
+    sample = "line1\nline2\nline3\nline4\n"
+    sliced = jobs._slice_read_content(sample, start_line=2, end_line=3)
+    assert sliced == {
+        "content": "line2\nline3\n",
+        "start_line": 2,
+        "end_line": 3,
+        "total_lines": 4,
+        "truncated": True,
+    }
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "notes.txt"
+    target.write_bytes(sample.encode("utf-8"))
+    monkeypatch.setattr(jobs, "event", lambda *a, **kw: None)
+    invoke = jobs.toolbox(
+        {"id": "j1", "workspace": str(workspace), "mode": "pc", "repository": ""},
+        lambda: None,
+        coding_agents.PC_CATALOG,
+    )
+    res = invoke("read_file", {"path": "notes.txt", "start_line": 2, "end_line": 3})
+    assert res["content"] == "line2\nline3\n"
+    assert res["total_lines"] == 4
+    import hashlib
+    assert res["sha256"] == hashlib.sha256(sample.encode("utf-8")).hexdigest()

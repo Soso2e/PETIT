@@ -11,8 +11,11 @@ CATALOG = [{"type": "function", "function": {"name": name, "description": descri
     for name, description, schema in [
         ("list_files", "List source files in this job's isolated repository copy.",
          {"type": "object", "properties": {}, "additionalProperties": False}),
-        ("read_file", "Read a UTF-8 source file and its SHA-256. Read applicable AGENTS.md before edits.",
-         {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}),
+        ("read_file", "Read a UTF-8 source file and its SHA-256 (optionally specify 1-based start_line/end_line). Read applicable AGENTS.md before edits.",
+         {"type": "object", "properties": {"path": {"type": "string"},
+                                           "start_line": {"type": "integer", "minimum": 1},
+                                           "end_line": {"type": "integer", "minimum": 1}},
+          "required": ["path"], "additionalProperties": False}),
         ("write_file", "Write a source file. expected_sha256 must match the last read; empty string creates a new file.",
          {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"},
             "expected_sha256": {"type": "string"}}, "required": ["path", "content", "expected_sha256"], "additionalProperties": False}),
@@ -29,12 +32,14 @@ Do not claim tests passed: only static checks are available. Never mark the user
 """
 
 
-def _tool(name, description, **properties):
+def _tool(name, description, *, required=None, **properties):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}}}
+        "type": "object", "properties": properties, "required": list(properties) if required is None else list(required),
+        "additionalProperties": False}}}
 
 
 PATH = {"type": "string", "minLength": 1, "maxLength": 1000}
+LINE = {"type": "integer", "minimum": 1}
 ARGV = {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 2000}, "minItems": 1, "maxItems": 40}
 PC_ACTIONS = {"write_pc_file": "write", "move_pc_file": "move", "delete_pc_file": "delete", "run_pc_command": "command"}
 PC_CATALOG = CATALOG[:3] + [
@@ -42,7 +47,8 @@ PC_CATALOG = CATALOG[:3] + [
           path={"type": "string", "maxLength": 1000}),
     _tool("search_pc_files", "Search for a literal filename fragment on PC drives or within the selected folder.",
           query={"type": "string", "minLength": 2, "maxLength": 150}),
-    _tool("read_pc_file", "Read a bounded UTF-8 file at an absolute PC path.", path=PATH),
+    _tool("read_pc_file", "Read a bounded UTF-8 file at an absolute PC path (optionally specify 1-based start_line/end_line).",
+          required=["path"], path=PATH, start_line=LINE, end_line=LINE),
     _tool("copy_pc_file_to_workspace", "Copy a PC file into job scratch without changing its original.", path=PATH, destination=PATH),
     _tool("write_pc_file", "Propose replacing a PC file with a job scratch file; waits for approval.", path=PATH, source=PATH),
     _tool("move_pc_file", "Propose moving a PC file to an unused destination; waits for approval.", path=PATH, destination=PATH),
@@ -345,6 +351,143 @@ def _describe_tool_result(name, raw):
     return f"{name}: 完了"
 
 
+_COMPACT_THRESHOLD_CHARS = 320
+_LIST_ITEM_LIMIT = 100
+_READ_CONTENT_LIMIT = 32000
+
+
+def _clip_head_tail(text, head_chars, tail_chars):
+    if len(text) <= head_chars + tail_chars + 64:
+        return text, False
+    omitted = len(text) - head_chars - tail_chars
+    return f"{text[:head_chars]}\n... (中略 {omitted} chars) ...\n{text[-tail_chars:]}", True
+
+
+def _compact_tool_output(name, raw):
+    """Bound single-turn tool output sizes so huge files/lists/logs do not blow up prompts."""
+    if not isinstance(raw, dict):
+        return raw
+    out = dict(raw)
+    if name == "run_pc_command":
+        for key, head, tail in (("stdout", 3000, 5000), ("stderr", 1500, 2500)):
+            val = out.get(key)
+            if isinstance(val, str):
+                clipped, cut = _clip_head_tail(val, head, tail)
+                if cut:
+                    out[key] = clipped
+                    out[f"{key}_truncated"] = True
+        return out
+    if name in {"list_pc_dir", "search_pc_files", "list_files"}:
+        for key in ("directories", "files", "matches", "entries", "items"):
+            val = out.get(key)
+            if isinstance(val, list) and len(val) > _LIST_ITEM_LIMIT:
+                out[f"{key}_total"] = len(val)
+                out[key] = val[:_LIST_ITEM_LIMIT]
+                out["truncated"] = True
+        return out
+    if name in {"read_pc_file", "read_file"}:
+        content = out.get("content")
+        if isinstance(content, str) and len(content) > _READ_CONTENT_LIMIT:
+            out["content"] = content[:_READ_CONTENT_LIMIT]
+            out["truncated"] = True
+            out["original_chars"] = len(content)
+            out["hint"] = "Use start_line/end_line to read specific ranges."
+        return out
+    encoded = json.dumps(out, ensure_ascii=False)
+    if len(encoded) > 36000:
+        for key, val in list(out.items()):
+            if isinstance(val, str) and len(val) > 8000:
+                out[key], _ = _clip_head_tail(val, 3000, 3000)
+                out["truncated"] = True
+    return out
+
+
+def _tool_target_key(name, args):
+    if name in {"read_pc_file", "read_file", "list_pc_dir"} and isinstance(args.get("path"), str):
+        return (name, args["path"], args.get("start_line"), args.get("end_line"))
+    if name == "search_pc_files" and isinstance(args.get("query"), str):
+        return (name, args["query"])
+    if name == "list_files":
+        return (name,)
+    return None
+
+
+def _summarize_tool_message(name, args, content):
+    summary = {"compacted": True, "tool": name}
+    if isinstance(args, dict):
+        if "path" in args:
+            summary["path"] = str(args["path"])[:240]
+        elif "query" in args:
+            summary["query"] = str(args["query"])[:120]
+        if "argv" in args and isinstance(args["argv"], list):
+            summary["argv"] = [str(x)[:80] for x in args["argv"][:8]]
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        summary["chars"] = len(str(content))
+        return json.dumps(summary, ensure_ascii=False)
+    if isinstance(parsed, dict):
+        if "error" in parsed:
+            summary["error"] = parsed["error"]
+        if "returncode" in parsed:
+            summary["returncode"] = parsed["returncode"]
+        if isinstance(parsed.get("content"), str):
+            summary["chars"] = len(parsed["content"])
+        for key in ("directories", "files", "matches", "entries", "items"):
+            if isinstance(parsed.get(key), list):
+                summary[f"{key}_count"] = parsed.get(f"{key}_total", len(parsed[key]))
+        if isinstance(parsed.get("stdout"), str):
+            summary["stdout_chars"] = len(parsed["stdout"])
+        if isinstance(parsed.get("stderr"), str):
+            summary["stderr_chars"] = len(parsed["stderr"])
+    return json.dumps(summary, ensure_ascii=False)
+
+
+def _prune_tool_messages(messages, keep_recent_rounds=2):
+    """Compact older or superseded tool outputs before sending messages to the CLI."""
+    call_meta = {}
+    round_of_call = {}
+    latest_for_target = {}
+    round_index = 0
+    for msg in messages:
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            round_index += 1
+            for call in msg["tool_calls"]:
+                cid = call.get("id")
+                fn = call.get("function") or {}
+                name = fn.get("name") or ""
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args = {}
+                if cid:
+                    call_meta[cid] = (name, args)
+                    round_of_call[cid] = round_index
+                    target_key = _tool_target_key(name, args)
+                    if target_key is not None:
+                        latest_for_target[target_key] = round_index
+    cutoff_round = max(0, round_index - keep_recent_rounds)
+    pruned = []
+    for msg in messages:
+        if msg.get("role") != "tool":
+            pruned.append(msg)
+            continue
+        content = msg.get("content") or ""
+        cid = msg.get("tool_call_id")
+        if not cid or cid not in call_meta or len(content) <= _COMPACT_THRESHOLD_CHARS:
+            pruned.append(msg)
+            continue
+        name, args = call_meta[cid]
+        msg_round = round_of_call[cid]
+        target_key = _tool_target_key(name, args)
+        superseded = target_key is not None and latest_for_target.get(target_key, msg_round) > msg_round
+        if msg_round <= cutoff_round or superseded:
+            pruned.append({**msg, "content": _summarize_tool_message(name, args, content)})
+        else:
+            pruned.append(msg)
+    return pruned
+
+
 def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, instructions=INSTRUCTIONS):
     messages = [{"role": "system", "content": instructions}, {"role": "user", "content": goal}]
     if provider in {"antigravity_cli", "claude_code"}:
@@ -358,8 +501,9 @@ def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, ins
         for _ in range(32):
             check()
             progress("model_request")
+            outbound = _prune_tool_messages(messages)
             try:
-                response, _ = completion(target, messages, catalog, check, **options)
+                response, _ = completion(target, outbound, catalog, check, **options)
             except antigravity_cli_brain.CLIError as exc:
                 if not antigravity or not retries_left or exc.reason not in ANTIGRAVITY_RETRYABLE:
                     raise
@@ -367,7 +511,7 @@ def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, ins
                 check()
                 progress("model_retry_" + exc.reason)
                 # Only the model call is replayed. Tool responses from prior rounds stay in messages.
-                response, _ = completion(target, messages, catalog, check, **options)
+                response, _ = completion(target, outbound, catalog, check, **options)
             calls = response.get("tool_calls") or []
             content = (response.get("content") or "").strip()
             if content:
@@ -396,7 +540,8 @@ def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, ins
                 result_summary = _describe_tool_result(function["name"], raw)
                 coding_stream.add_activity_current("結果: " + result_summary)
                 _emit(progress, "tool_result", result_summary)
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(raw, ensure_ascii=False)})
+                compact_raw = _compact_tool_output(function["name"], raw)
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(compact_raw, ensure_ascii=False)})
         raise ValueError("coding_agent_step_limit")
     with tempfile.TemporaryDirectory(prefix="petit-codex-development-") as workspace:
         client = codex_brain.RPC(workspace=workspace)
@@ -464,7 +609,8 @@ def _run_codex(client, target, goal, invoke, check, progress, catalog, instructi
                 args = params["arguments"]
                 if isinstance(args, str):args = json.loads(args)
                 raw = invoke(args["name"], json.loads(args["arguments_json"]))
-                result = {"contentItems": [{"type": "inputText", "text": json.dumps(raw, ensure_ascii=False)}], "success": not bool(raw.get("error"))}
+                compact_raw = _compact_tool_output(args["name"], raw)
+                result = {"contentItems": [{"type": "inputText", "text": json.dumps(compact_raw, ensure_ascii=False)}], "success": not bool(raw.get("error"))}
                 seen[key] = (signature, result)
             client.send({"id": item["id"], "result": result})
         elif method and "id" in item:
