@@ -114,10 +114,14 @@
         : NOTICE_JOB_STATUSES.has(runningJob.status) || runningJob.status === 'waiting_approval'
           ? 'タップして確認'
           : 'Developで確認できます';
+      const sessionTrailing = store.activeSession?.status === 'active'
+        ? formatElapsed(store.activeSession)
+        : '';
       return {
         state: 'develop',
         label: statusText,
         detail,
+        trailing: sessionTrailing,
         badge: '',
         view: 'development',
         jobId: runningJob.id,

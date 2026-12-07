@@ -218,7 +218,26 @@ test('petit-island-status prioritizes ephemeral chat/voice, coding jobs, notific
   assert.equal(islandEl.dataset.state, 'develop');
   const devLayer = islandEl.children[0].children.find((l) => l.classList.contains('is-on'));
   assert.equal(devLayer.children[1].children[0].textContent, '開発中');
+  assert.equal(devLayer.children[2].hidden, false);
+  assert.match(devLayer.children[2].textContent, /^01:0[4-9]$/);
+
+  // Paused or absent session does not show trailing duration during develop.
+  const activeSessionBackup = mockFetchData['/api/work-sessions/active'];
+  mockFetchData['/api/work-sessions/active'] = {
+    session: { ...activeSessionBackup.session, status: 'paused', paused_at: new Date().toISOString() },
+  };
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(islandEl.dataset.state, 'develop');
   assert.equal(devLayer.children[2].hidden, true);
+
+  mockFetchData['/api/work-sessions/active'] = { session: null };
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(islandEl.dataset.state, 'develop');
+  assert.equal(devLayer.children[2].hidden, true);
+
+  mockFetchData['/api/work-sessions/active'] = activeSessionBackup;
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(devLayer.children[2].hidden, false);
 
   islandEl.listeners.get('click')({});
   assert.deepEqual(navCalls, ['development']);
