@@ -84,9 +84,20 @@
     return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
   };
 
+  const isMergeDevelopmentNotice = (item) => (
+    item?.category === 'development' && /マージ/.test(String(item?.title || ''))
+  );
+
+  const notificationMascotOptions = (item) => {
+    const title = String(item?.title || '');
+    if (/マージしました/.test(title)) return { emotion: 'joy', action: 'celebrate' };
+    if (/マージできませんでした/.test(title)) return { emotion: 'worried', action: 'shake' };
+    return undefined;
+  };
+
   const formatNotificationNotice = (item) => {
     const title = String(item?.title || '').trim();
-    const message = String(item?.message || '').trim();
+    const message = String(item?.body || item?.message || '').trim();
     if (title && message && !message.includes(title)) return truncateNotice(`${title}: ${message}`);
     return truncateNotice(title || message || '新しい通知があるよ');
   };
@@ -127,7 +138,8 @@
       const latest = unseenNotifs[0];
       const baseText = formatNotificationNotice(latest);
       const extra = unseenNotifs.length > 1 ? ` ほか${unseenNotifs.length - 1}件` : '';
-      spoken = Boolean(mascotWeb.notify(`${baseText}${extra}`));
+      const options = notificationMascotOptions(latest);
+      spoken = Boolean(options ? mascotWeb.notify(`${baseText}${extra}`, options) : mascotWeb.notify(`${baseText}${extra}`));
     }
     if (!spoken) return;
 
@@ -268,9 +280,11 @@
           || (STOPPED_JOB_STATUSES.has(j.status) && isRecent(j.updated_at, STOPPED_NOTICE_MS)));
       }
       if (notifData && Array.isArray(notifData.events)) {
-        // Fresh unread notices only; older ones stay in the notification centre. Develop jobs show as jobs above.
+        // Fresh unread notices only; older ones stay in the notification centre. Develop jobs show as jobs above,
+        // except CI-merge outcome notices which have no dedicated codingJobs notice state.
         store.notifications = notifData.events.filter(
-          (item) => item.category !== 'development' && isRecent(item.created_at, NOTIFICATION_NOTICE_MS),
+          (item) => (item.category !== 'development' || isMergeDevelopmentNotice(item))
+            && isRecent(item.created_at, NOTIFICATION_NOTICE_MS),
         );
       }
       syncDisplay();

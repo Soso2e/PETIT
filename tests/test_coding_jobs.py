@@ -1006,6 +1006,13 @@ def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, developm
     assert final["merge_ready"] is False
     assert final["pr"]["state"] == "MERGED"
     assert any(c[:3] == ("pr", "merge", "42") for c in calls)
+    with db.get_connection() as connection:
+        merged_notice = connection.execute(
+            "SELECT category, title, body FROM notification_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert merged_notice is not None
+    assert merged_notice["category"] == "development"
+    assert merged_notice["title"] == "開発ジョブ: マージしました"
 
 
 def test_ci_merge_restores_review_on_ci_failure_and_rejects_without_pr(isolated, development_quota, tmp_path, monkeypatch):
@@ -1040,3 +1047,11 @@ def test_ci_merge_restores_review_on_ci_failure_and_rejects_without_pr(isolated,
     assert restored["status"] == "ready_for_review"
     assert "pytest" in (restored["error"] or "")
     assert restored["merge_ready"] is True
+    with db.get_connection() as connection:
+        failed_notice = connection.execute(
+            "SELECT category, title, body FROM notification_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert failed_notice is not None
+    assert failed_notice["category"] == "development"
+    assert failed_notice["title"] == "開発ジョブ: CI失敗のためマージできませんでした"
+    assert "pytest" in failed_notice["body"]
