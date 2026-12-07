@@ -378,7 +378,7 @@ def test_pc_scope_copy_and_approval_for_original(repository, client, development
     added = client.post("/api/coding/config/root", json={"path": str(folder)})
     assert added.status_code == 200 and added.json()["repositories"][-1]["mode"] == "folder"
 
-    def agent(provider, target, goal, invoke, check, progress, **kwargs):
+    def agent(provider, target, goal, workspace, invoke, check, progress, **kwargs):
         assert invoke("read_pc_file", {"path": str(original)})["content"] == "before"
         assert "error" in invoke("read_pc_file", {"path": str(secret)})
         assert "error" in invoke("read_pc_file", {"path": str(repository / "main.py")})
@@ -389,7 +389,7 @@ def test_pc_scope_copy_and_approval_for_original(repository, client, development
         assert original.read_text(encoding="utf-8") == "before"
         return "承認待ち"
 
-    monkeypatch.setattr(coding_agents, "run", agent)
+    monkeypatch.setattr(coding_agents, "run_pc", agent)
     job = client.post("/api/coding/jobs/start", json={"request_id": "pc", "repository": str(folder), "goal": "編集"}).json()
     jobs.pump()
     detail = jobs.get(job["id"])
@@ -639,7 +639,7 @@ def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository,
 
     seen_goals = []
 
-    def agent(provider, target, goal, invoke, check, progress, **kwargs):
+    def agent(provider, target, goal, workspace, invoke, check, progress, **kwargs):
         seen_goals.append(goal)
         if len(seen_goals) == 1:
             proposed = invoke("run_pc_command", {
@@ -652,7 +652,7 @@ def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository,
         assert "pc-diag-output" in goal
         return "調査完了"
 
-    monkeypatch.setattr(coding_agents, "run", agent)
+    monkeypatch.setattr(coding_agents, "run_pc", agent)
     job = client.post("/api/coding/jobs/start", json={"request_id": "pc-cmd-1", "repository": str(folder), "goal": "診断"}).json()
     jobs.pump()
     detail = jobs.get(job["id"])
@@ -676,7 +676,7 @@ def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository,
     # Second job with the same command signature runs immediately without approval.
     seen_goals.clear()
 
-    def agent_whitelisted(provider, target, goal, invoke, check, progress, **kwargs):
+    def agent_whitelisted(provider, target, goal, workspace, invoke, check, progress, **kwargs):
         res = invoke("run_pc_command", {
             "path": str(folder),
             "argv": [sys.executable, "-c", "print('pc-diag-second')"],
@@ -686,7 +686,7 @@ def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository,
         assert "pc-diag-second" in res["stdout"]
         return "即実行完了"
 
-    monkeypatch.setattr(coding_agents, "run", agent_whitelisted)
+    monkeypatch.setattr(coding_agents, "run_pc", agent_whitelisted)
     job2 = client.post("/api/coding/jobs/start", json={"request_id": "pc-cmd-2", "repository": str(folder), "goal": "再診断"}).json()
     jobs.pump()
     assert jobs.get(job2["id"])["status"] == "ready_for_review"

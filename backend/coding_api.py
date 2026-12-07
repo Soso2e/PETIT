@@ -367,7 +367,8 @@ def diff(job_id: str):
         from pathlib import Path
         from itertools import islice
         root = Path(job["workspace"])
-        files = [str(path.relative_to(root)) for path in islice(root.rglob("*"), 1000) if path.is_file()]
+        files = [str(path.relative_to(root)) for path in islice(root.rglob("*"), 1000)
+                 if path.is_file() and path.relative_to(root).parts[0] != ".petit-proposals"]
         entries = [{"path": name, "status": "file", "additions": None, "deletions": None,
                     "binary": False, "diff": "", "truncated": False} for name in files]
         return {"files": files, "diff": "", "truncated": False, "entries": entries}

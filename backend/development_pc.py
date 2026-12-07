@@ -481,10 +481,34 @@ def propose(job, operation, args, scratch_path):
                 raise ValueError("移動先には既存ファイルがあります。")
             parameters["destination"] = str(destination)
         if operation == "write":
-            parameters["source"] = args["source"]
-            parameters["source_sha256"] = _stamp(scratch_path(args["source"]))
-            if not parameters["source_sha256"]:
-                raise ValueError("作業場のファイルを指定してください。")
+            has_source = bool(args.get("source"))
+            has_content = "content" in args and args["content"] is not None
+            if has_source == has_content:
+                raise ValueError("source または content のどちらか一方を指定してください。")
+            if has_content:
+                raw_content = args["content"]
+                if not isinstance(raw_content, str):
+                    raise ValueError("content は文字列で指定してください。")
+                data = raw_content.encode("utf-8")
+                if len(data) > 512000:
+                    raise ValueError("edit_limit")
+                if path.exists():
+                    previous = read_bytes(path, MAX_COPY)
+                    if b"\r\n" in previous and b"\r\n" not in data:
+                        data = data.replace(b"\n", b"\r\n")
+                digest = hashlib.sha256(data).hexdigest()
+                rel_source = f".petit-proposals/{digest[:16]}"
+                staged = scratch_path(rel_source)
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                if not staged.exists() or _stamp(staged) != digest:
+                    _replace(staged, data, overwrite=staged.exists())
+                parameters["source"] = rel_source
+                parameters["source_sha256"] = digest
+            else:
+                parameters["source"] = args["source"]
+                parameters["source_sha256"] = _stamp(scratch_path(args["source"]))
+                if not parameters["source_sha256"]:
+                    raise ValueError("作業場のファイルを指定してください。")
     with db.write_transaction() as connection:
         key = json.dumps(parameters, ensure_ascii=False, sort_keys=True)
         previous = connection.execute(

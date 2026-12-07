@@ -21,12 +21,15 @@ SERVER_INFO = {"name": "petit", "version": "1"}
 
 
 class Bridge:
-    def __init__(self, base_url: str, token: str, transport: httpx.BaseTransport | None = None):
+    def __init__(self, base_url: str, token: str, transport: httpx.BaseTransport | None = None,
+                 base_path: str = "/api/agent-bridge"):
+        self._base_path = "/" + base_path.strip("/")
         self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=httpx.Timeout(120, connect=10),
                                     transport=transport, headers={"Authorization": "Bearer " + token})
 
     def post(self, path: str, body: dict | None = None) -> dict:
-        response = self._client.post(path, json=body or {})
+        target = path if path.startswith("/api/") else f"{self._base_path}/{path.lstrip('/')}"
+        response = self._client.post(target, json=body or {})
         if response.status_code >= 400:
             try:
                 detail = response.json().get("detail")
@@ -68,7 +71,7 @@ def handle(message: dict, bridge: Bridge) -> dict | None:
         return ok({})
     try:
         if method == "tools/list":
-            listed = bridge.post("/api/agent-bridge/tools/list")["tools"]
+            listed = bridge.post("tools/list")["tools"]
             return ok({"tools": [{"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"],
                                   "annotations": {"readOnlyHint": t.get("risk") == "safe_read"}} for t in listed]})
         if method == "tools/call":
@@ -78,7 +81,7 @@ def handle(message: dict, bridge: Bridge) -> dict | None:
             arguments = params.get("arguments") or {}
             if not isinstance(arguments, dict):
                 return error(-32602, "arguments must be an object")
-            data = bridge.post("/api/agent-bridge/tools/call", {"name": name, "arguments": arguments})
+            data = bridge.post("tools/call", {"name": name, "arguments": arguments})
             return ok({"content": [{"type": "text", "text": _text(data.get("result"))}],
                        "isError": bool(data.get("isError"))})
     except (BridgeError, httpx.HTTPError, ValueError, KeyError) as exc:
@@ -111,7 +114,8 @@ def main() -> None:
     if not token:
         print("PETIT_BRIDGE_TOKEN が設定されていません。", file=sys.stderr)
         raise SystemExit(2)
-    bridge = Bridge(os.environ.get("PETIT_CORE_URL", "http://127.0.0.1:8000"), token)
+    base_path = os.environ.get("PETIT_BRIDGE_BASE_PATH", "/api/agent-bridge")
+    bridge = Bridge(os.environ.get("PETIT_CORE_URL", "http://127.0.0.1:8000"), token, base_path=base_path)
     serve(sys.stdin, sys.stdout, bridge)
 
 

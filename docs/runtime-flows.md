@@ -175,11 +175,17 @@ flowchart TD
     Check -->|成功| Review[ready_for_review]
     Check -->|構文・差分の問題| FailedChecks[checks_failed]
     Check -->|Git実行エラー| Error
-    Mode -->|PC| PC[範囲内の検索・読み取りと scratch へのコピー / 許可済みコマンドは即実行]
+    Mode -->|PC| PC[1セッション内で MCPブリッジ / dynamicTools により<br/>検索・読取・write_pc_file直接提案・許可済みコマンドを実行]
+    PC -.-> Session
     PC -->|未登録コマンドや元ファイルへの直接操作| Pending[waiting_approval と操作カード]
     Pending -->|承認を一度消費 / 今後も許可はホワイトリスト追加| Effect[対象と内容を再検証し Core が実行]
     Pending -->|拒否・期限切れ| Review
     Effect -->|コマンド実行成功 / 出力を保持| Queued
+    Queued -->|PC承認再開・同一スレッド継続| PCResume{同じCLIのセッションIDがある}
+    PCResume -->|はい| PCResumeRun[CLIセッションを再開し結果や新規依頼を渡す]
+    PCResumeRun -->|作業開始前に再開を拒否| PC
+    PCResumeRun --> PC
+    PCResume -->|いいえ| PC
     Effect -->|ファイル操作または実行失敗| Review
     PC -->|承認対象なし| Review
     Review -->|利用者のレビュー| Completed[completed]

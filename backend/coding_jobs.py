@@ -834,7 +834,7 @@ def toolbox(job, check, catalog=None):
                 if pc:
                     from itertools import islice
                     return {"files": [str(path.relative_to(workspace)) for path in islice(Path(workspace).rglob("*"), 1000)
-                                      if path.is_file()]}
+                                      if path.is_file() and path.relative_to(workspace).parts[0] != ".petit-proposals"]}
                 return {"files": files(workspace)}
             if name == "run_static_checks":return checks(workspace, job["base_commit"] if job.get("mode") == "git" else "HEAD")
             path = scratch_path(arguments["path"])
@@ -934,6 +934,27 @@ def continuation(job):
     session = row["session_id"] if row["provider"] == job["provider"] else None
     return {"job_id": row["id"], "workspace": workspace, "branch": current_branch, "session_id": session,
             "head_moved": head_moved, "previous_branch": row["branch"] or "", "previous_end": row["end_commit"] or row["base_commit"]}
+
+
+def pc_continuation(job):
+    """The CLI session a PC-mode job continues (own session on approval-resume, or previous thread job)."""
+    with db.get_connection() as connection:
+        own = connection.execute("SELECT session_id FROM coding_job_sessions WHERE job_id=?", (job["id"],)).fetchone()
+        if own and own["session_id"]:
+            return {"session_id": own["session_id"], "same_job": True}
+        route = connection.execute("SELECT thread_id FROM coding_job_routes WHERE job_id=?", (job["id"],)).fetchone()
+        if not route or not route["thread_id"]:
+            return None
+        row = connection.execute(
+            "SELECT j.id,j.repository,j.provider,s.session_id "
+            "FROM coding_jobs j JOIN coding_job_routes r ON r.job_id=j.id "
+            "LEFT JOIN coding_job_sessions s ON s.job_id=j.id "
+            "WHERE r.thread_id=? AND r.mode='pc' AND j.provider=? "
+            "AND j.rowid < (SELECT rowid FROM coding_jobs WHERE id=?) ORDER BY j.rowid DESC LIMIT 1",
+            (route["thread_id"], job["provider"], job["id"])).fetchone()
+    if not row or not row["session_id"] or (row["repository"] or "") != (job.get("repository") or ""):
+        return None
+    return {"session_id": row["session_id"], "same_job": False}
 
 
 def _extra_dirs_note(extra_dirs):
@@ -1102,6 +1123,7 @@ def run_job(job_id):
         root = require_repository(job["repository"]) if job["repository"] else None
         storage = project_workspaces._safe_root(Path(config.STORAGE_DIR))
         continued = continuation(job) if modern and not pc else None
+        pc_continued = pc_continuation(job) if modern and pc else None
         branch = None
         if pc:
             workspace = storage / "coding-scratch" / job_id
@@ -1171,23 +1193,45 @@ def run_job(job_id):
                 event(job_id, "session_restarted")
                 summary = native(None)
         else:
-            if research:
-                goal = RESEARCH_GOAL_PREFIX + job["goal"] + _extra_dirs_note(extra_dirs)
-            elif modern:
-                goal = development_context(job, extra_dirs=extra_dirs)
-            else:
-                goal = job["goal"] + _extra_dirs_note(extra_dirs)
-            if pc:
-                pc_context = _pc_action_context(job)
-                if pc_context:
-                    goal = goal + "\n\n" + pc_context
             catalog = coding_agents.PC_CATALOG if pc else coding_agents.CATALOG
             invoke = toolbox(job, check, catalog)
-            args = (job["provider"], target, goal, invoke, check, progress)
-            with coding_stream.bind(job_id):
-                if pc:
-                    summary = coding_agents.run(*args, catalog=catalog, instructions=coding_agents.PC_INSTRUCTIONS)
+            if pc:
+                pc_context = _pc_action_context(job)
+                fresh_goal = (development_context(job, extra_dirs=extra_dirs) if modern else job["goal"] + _extra_dirs_note(extra_dirs))
+                if pc_context:
+                    fresh_goal = fresh_goal + "\n\n" + pc_context
+                resume = pc_continued["session_id"] if pc_continued else None
+                resumed_goal = (pc_context or job["goal"]) if (pc_continued and pc_continued["same_job"]) else job["goal"]
+
+                def pc_native(session):
+                    if session:
+                        event(job_id, "session_resumed")
+                    goal_text = resumed_goal if session else fresh_goal
+                    with coding_stream.bind(job_id):
+                        return coding_agents.run_pc(
+                            job["provider"], target, goal_text, workspace, invoke, check, progress,
+                            catalog=catalog, instructions=coding_agents.PC_INSTRUCTIONS,
+                            resume=session, on_session=lambda value: remember_session(job_id, value),
+                            job_id=job_id,
+                        )
+
+                try:
+                    summary = pc_native(resume)
+                except coding_agents.antigravity_cli_brain.CLIError as exc:
+                    if not resume or exc.reason != "resume_unavailable":
+                        raise
+                    check()
+                    event(job_id, "session_restarted")
+                    summary = pc_native(None)
+            else:
+                if research:
+                    goal = RESEARCH_GOAL_PREFIX + job["goal"] + _extra_dirs_note(extra_dirs)
+                elif modern:
+                    goal = development_context(job, extra_dirs=extra_dirs)
                 else:
+                    goal = job["goal"] + _extra_dirs_note(extra_dirs)
+                args = (job["provider"], target, goal, invoke, check, progress)
+                with coding_stream.bind(job_id):
                     summary = coding_agents.run(*args)
         check()
         validation = {"ok": True, "tests": "not_run"} if pc or research else checks(workspace, job["base_commit"]) if modern else checks(workspace)
