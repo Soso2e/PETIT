@@ -224,6 +224,13 @@ body #development-thread-attach-button {
   min-height: 34px; padding: 0 14px; border: 1px solid var(--ui-line); border-radius: 999px;
   background: transparent; color: var(--ui-muted); font: inherit; font-size: 13px; cursor: pointer;
 }
+body #development-thread-attach select {
+  min-height: 34px; max-width: 100%; padding: 0 12px;
+  border: 1px solid var(--ui-line); border-radius: 999px;
+  background: transparent; color: var(--ui-text); font: inherit; font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+body #development-thread-attach select option { color: var(--ui-text); background: var(--ui-surface); }
 body .development-head button:hover,
 body .development-back:hover { background: var(--ui-soft); color: var(--ui-text); }
 

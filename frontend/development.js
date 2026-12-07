@@ -1458,7 +1458,9 @@
       const select = $("development-thread-attach-repo");
       select.replaceChildren();
       for (const root of repositories.filter((item) => !item.error)) {
-        select.add(new Option(root.name + " (" + root.path + ")", root.path));
+        const option = new Option(root.name + (root.mode === "git" ? "（Git）" : "（フォルダ）"), root.path);
+        option.title = root.path;
+        select.add(option);
       }
       if ((prevView !== "thread" || threadChanged) && !wasJustSubmitted) {
         scrollViewToDefaultPosition("thread");
