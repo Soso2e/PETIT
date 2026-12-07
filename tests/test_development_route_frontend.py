@@ -170,3 +170,17 @@ def test_develop_scroll_position_targets_top_for_home_repo_and_composer_for_thre
     css = read("development.css")
     assert "#development-thread-compose" in css
     assert "scroll-margin-bottom:" in css
+
+
+def test_develop_thread_attach_select_constrains_width_and_omits_full_path():
+    script = read("development.js")
+    assert 'select.add(new Option(root.name + " (" + root.path + ")", root.path))' not in script
+    assert "option.title = root.path;" in script
+
+    css = read("development.css")
+    assert "grid-template-columns: minmax(0, 1fr);" in css
+    assert "max-width: min(100%, 22rem);" in css
+    assert "text-overflow: ellipsis;" in css
+
+    modern = read("petit-modern.css")
+    assert "body #development-thread-attach select" in modern

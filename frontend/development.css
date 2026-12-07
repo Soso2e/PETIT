@@ -685,9 +685,10 @@ body .development-file-row:disabled { cursor: default; opacity: 1; }
   background: color-mix(in srgb, var(--ui-accent, #8eaef9) 14%, transparent);
 }
 .development-thread-turn .coding-job { margin: .65rem 0; }
-#development-thread-attach { padding: .8rem 0; display: flex; gap: .5rem; align-items: end; flex-wrap: wrap; }
-#development-thread-attach label { display: grid; gap: .3rem; min-width: min(100%, 15rem); }
-#development-thread-attach select { max-width: 100%; }
+#development-thread-attach { padding: .8rem 0; display: flex; gap: .5rem; align-items: end; flex-wrap: wrap; max-width: 100%; }
+#development-thread-attach label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; flex: 1 1 min(100%, 15rem); min-width: 0; max-width: min(100%, 22rem); }
+#development-thread-attach select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#development-thread-attach-button { flex: 0 0 auto; }
 #development-job-notice { max-width: 1100px; margin: .75rem auto; }
 @media (max-width: 600px) {
   .development-review-bar .development-primary { width: 100%; }
