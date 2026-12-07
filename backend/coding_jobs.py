@@ -8,6 +8,8 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -289,6 +291,9 @@ def get(job_id):
                 result["actions"] = development_pc.actions(connection, job_id)
     result["tests"] = result["checks"].get("tests", "not_run")
     result["host_acceptance"] = "not_verified"
+    pr = result["checks"].get("pr")
+    result["pr"] = pr if isinstance(pr, dict) else None
+    result["merge_ready"] = bool(isinstance(pr, dict) and pr.get("merge_ready"))
     return result
 
 
@@ -332,11 +337,12 @@ def active_execution_counts() -> dict[str, int]:
             return counts
         rows = connection.execute(
             "SELECT status, COUNT(*) AS n FROM coding_jobs "
-            "WHERE status='running' OR (status='queued' AND cancel_requested=0) "
+            "WHERE status IN ('running', 'merging') OR (status='queued' AND cancel_requested=0) "
             "GROUP BY status"
         ).fetchall()
     for row in rows:
-        counts[row["status"]] = int(row["n"])
+        key = "running" if row["status"] == "merging" else row["status"]
+        counts[key] += int(row["n"])
     return counts
 
 
@@ -588,6 +594,249 @@ def wait_for_job(job_id: str, *, timeout: float = 540.0, poll_interval: float = 
         if remaining <= 0:
             return job
         time.sleep(min(poll_interval, remaining))
+
+
+_PR_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+")
+CI_MERGE_POLL_SECONDS = 10.0
+CI_MERGE_TIMEOUT_SECONDS = 1800.0
+
+
+def _gh_env() -> dict[str, str]:
+    from .antigravity_cli_brain import environment
+    env = {**environment(), "GIT_TERMINAL_PROMPT": "0"}
+    if os.environ.get("GH_CONFIG_DIR"):
+        env["GH_CONFIG_DIR"] = os.environ["GH_CONFIG_DIR"]
+    return env
+
+
+def _gh(workspace, *args: str, timeout: float = 30.0) -> str:
+    gh = shutil.which("gh")
+    if not gh:
+        raise RuntimeError("GitHub CLI（gh）が見つかりません。PC で gh をインストールしてログインしてください。")
+    options: dict = {
+        "cwd": str(workspace),
+        "env": _gh_env(),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    proc = subprocess.run([gh, *args], **options)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(detail[-400:] if detail else f"gh コマンドが失敗しました（exit={proc.returncode}）。")
+    return proc.stdout
+
+
+def _has_github_origin(workspace) -> bool:
+    try:
+        origin = git(workspace, "remote", "get-url", "origin").strip()
+    except (GitCommandError, OSError, ValueError):
+        return False
+    return "github.com" in origin.lower()
+
+
+def detect_open_pr(workspace, summary: str = "") -> dict | None:
+    """Detect an open GitHub PR for the job workspace or summary URL."""
+    if not workspace or not shutil.which("gh"):
+        return None
+    path = Path(workspace)
+    if not path.exists() or not _has_github_origin(path):
+        return None
+    targets: list[str | None] = [None]
+    urls = _PR_URL_RE.findall(summary or "")
+    if urls:
+        targets.append(urls[-1])
+    for target in targets:
+        args = ["pr", "view"]
+        if target:
+            args.append(target)
+        args.extend(["--json", "number,url,state,headRefName,baseRefName,isDraft"])
+        try:
+            raw = _gh(path, *args, timeout=20.0)
+            data = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        state = str(data.get("state") or "").upper()
+        head_ref = str(data.get("headRefName") or "")
+        base_ref = str(data.get("baseRefName") or "")
+        if state != "OPEN" or not data.get("url") or not data.get("number"):
+            continue
+        if head_ref and base_ref and head_ref == base_ref:
+            continue
+        return {
+            "number": int(data["number"]),
+            "url": str(data["url"]),
+            "state": "OPEN",
+            "head_ref": head_ref,
+            "base_ref": base_ref,
+            "is_draft": bool(data.get("isDraft")),
+            "merge_ready": True,
+        }
+    return None
+
+
+def mark_task_done(job: dict) -> None:
+    if job.get("task_id"):
+        with db.get_connection() as connection:
+            connection.execute(
+                "UPDATE tasks_cache SET status='done',done_date=?,updated_at=? WHERE id=? AND source='local' AND external_id=?",
+                (db.now_iso(), db.now_iso(), job["task_id"], "petit-coding:" + job["id"]),
+            )
+
+
+def complete_job(job_id: str) -> dict:
+    job = get(job_id)
+    if job["status"] != "ready_for_review":
+        raise JobConflictError("静的チェック成功後のレビュー待ちタスクだけ完了にできます。")
+    validation = {**job["checks"], "tests": job["tests"]}
+    finish(job_id, "completed", summary=job["summary"], checks=validation)
+    mark_task_done(job)
+    return get(job_id)
+
+
+def _restore_review_after_merge_error(job_id: str, pr: dict, message: str) -> None:
+    job = get(job_id)
+    checks_data = {**job["checks"], "tests": job["tests"]}
+    updated_pr = {**(pr or {}), "merge_error": message[:400]}
+    checks_data["pr"] = updated_pr
+    with db.write_transaction() as connection:
+        connection.execute(
+            "UPDATE coding_jobs SET status='ready_for_review', cancel_requested=0, error=?, checks_json=?, updated_at=? WHERE id=?",
+            (message[:1000], json.dumps(checks_data, ensure_ascii=False), db.now_iso(), job_id),
+        )
+    event(job_id, "pr_merge_failed", message[:400])
+
+
+def _complete_merged_job(job_id: str, pr: dict) -> None:
+    job = get(job_id)
+    checks_data = {**job["checks"], "tests": job["tests"]}
+    merged_pr = {**(pr or {}), "state": "MERGED", "merge_ready": False}
+    merged_pr.pop("merge_error", None)
+    checks_data["pr"] = merged_pr
+    event(job_id, "pr_merged", str(merged_pr.get("url") or ""))
+    # Clear cancel_requested so finish() does not convert to cancelled, and complete directly without ready_for_review.
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET cancel_requested=0 WHERE id=?", (job_id,))
+    finish(job_id, "completed", summary=job["summary"], checks=checks_data, error=None)
+    mark_task_done(job)
+
+
+def _evaluate_pr_checks(workspace: Path, pr_number: int) -> tuple[str, str]:
+    """Return ('passed'|'pending'|'failed', detail) for a PR's CI checks."""
+    try:
+        raw = _gh(workspace, "pr", "checks", str(pr_number), "--json", "name,state,bucket", timeout=30.0)
+    except RuntimeError as exc:
+        text = str(exc)
+        if "no checks reported" in text.lower():
+            return "passed", ""
+        raise
+    items = json.loads(raw or "[]")
+    if not isinstance(items, list) or not items:
+        return "passed", ""
+    failed = [str(item.get("name") or "check") for item in items if str(item.get("bucket") or "").lower() in {"fail", "cancel"}]
+    if failed:
+        return "failed", "CIチェックが失敗しました: " + ", ".join(failed[:5])
+    pending = [str(item.get("name") or "check") for item in items if str(item.get("bucket") or "").lower() == "pending"]
+    if pending:
+        return "pending", ", ".join(pending[:5])
+    return "passed", ""
+
+
+def _run_merge_after_ci(job_id: str) -> None:
+    job = get(job_id)
+    pr = dict(job.get("pr") or {})
+    pr_number = int(pr.get("number") or 0)
+    workspace = Path(job["workspace"]) if job.get("workspace") else None
+    if not workspace or not pr_number:
+        _restore_review_after_merge_error(job_id, pr, "PRまたは作業フォルダが見つかりません。")
+        return
+    started = time.monotonic()
+    event(job_id, "ci_checking", str(pr.get("url") or ""))
+    try:
+        while True:
+            current = get(job_id)
+            if _stop.is_set() or current["cancel_requested"]:
+                _restore_review_after_merge_error(job_id, pr, "CI確認・マージを中断しました。")
+                return
+            view_raw = _gh(workspace, "pr", "view", str(pr_number), "--json", "state,isDraft,mergeable,url", timeout=30.0)
+            view = json.loads(view_raw or "{}")
+            state = str(view.get("state") or "").upper()
+            if state == "MERGED":
+                _complete_merged_job(job_id, pr)
+                return
+            if state != "OPEN":
+                _restore_review_after_merge_error(job_id, pr, f"PRの状態が {state or '不明'} のためマージできません。")
+                return
+            if view.get("isDraft"):
+                _restore_review_after_merge_error(job_id, pr, "ドラフトPRのためマージできません。Ready for review にしてください。")
+                return
+            if str(view.get("mergeable") or "").upper() == "CONFLICTING":
+                _restore_review_after_merge_error(job_id, pr, "PRにコンフリクトがあるためマージできません。")
+                return
+            ci_state, ci_detail = _evaluate_pr_checks(workspace, pr_number)
+            if ci_state == "failed":
+                _restore_review_after_merge_error(job_id, pr, ci_detail)
+                return
+            if ci_state == "passed":
+                break
+            remaining = CI_MERGE_TIMEOUT_SECONDS - (time.monotonic() - started)
+            if remaining <= 0:
+                _restore_review_after_merge_error(job_id, pr, "CIチェックの完了待ちがタイムアウトしました。")
+                return
+            _stop.wait(min(CI_MERGE_POLL_SECONDS, remaining))
+        current = get(job_id)
+        if _stop.is_set() or current["cancel_requested"]:
+            _restore_review_after_merge_error(job_id, pr, "CI確認・マージを中断しました。")
+            return
+        event(job_id, "pr_merging", str(pr.get("url") or ""))
+        _gh(workspace, "pr", "merge", str(pr_number), "--merge", timeout=60.0)
+        _complete_merged_job(job_id, pr)
+    except Exception as exc:
+        _restore_review_after_merge_error(job_id, pr, str(exc) or "CI確認・マージに失敗しました。")
+
+
+def _run_merge_worker(job_id: str) -> None:
+    try:
+        _run_merge_after_ci(job_id)
+    except Exception:
+        log.exception("Unhandled error in coding job merge worker job=%s", job_id)
+    finally:
+        with _lock:
+            _job_threads.pop(job_id, None)
+
+
+def start_merge_after_ci(job_id: str) -> dict:
+    """Verify PR CI checks in the background and merge, finishing directly as completed."""
+    job = get(job_id)
+    if job["status"] != "ready_for_review":
+        raise JobConflictError("レビュー待ちのタスクだけCI確認後マージを実行できます。")
+    pr = job.get("pr")
+    if not pr or not job.get("merge_ready"):
+        raise JobConflictError("マージ対象のオープンなPRが見つかりません。")
+    with _lock, db.write_transaction() as connection:
+        cursor = connection.execute(
+            "UPDATE coding_jobs SET status='merging', error=NULL, cancel_requested=0, updated_at=? WHERE id=? AND status='ready_for_review'",
+            (db.now_iso(), job_id),
+        )
+        if cursor.rowcount != 1:
+            raise JobConflictError("タスクの状態が変更されたためマージを開始できません。")
+    event(job_id, "merging", str(pr.get("url") or ""))
+    worker = threading.Thread(
+        target=_run_merge_worker,
+        args=(job_id,),
+        name=f"petit-coding-merge-{job_id[:8]}",
+        daemon=True,
+    )
+    with _lock:
+        _job_threads[job_id] = worker
+    worker.start()
+    return get(job_id)
 
 
 def finish(job_id, status, *, summary="", checks=None, error=None):
@@ -1188,6 +1437,10 @@ def run_job(job_id):
         if modern and not pc:
             validation["tests"] = "not_verified"
         pending = pc and any(action["status"] == "proposed" for action in get(job_id)["actions"])
+        if not pc and not research and validation["ok"]:
+            pr_info = detect_open_pr(workspace, summary)
+            if pr_info:
+                validation["pr"] = pr_info
         # Research jobs collect only the summary: no review gate.
         status = "waiting_approval" if pending else "completed" if research else "ready_for_review" if validation["ok"] else "checks_failed"
         finish(job_id, status, summary=summary, checks=validation)
@@ -1291,6 +1544,7 @@ def start():
             "SELECT j.id,j.workspace,r.mode FROM coding_jobs j LEFT JOIN coding_job_routes r ON r.job_id=j.id "
             "WHERE j.status='running'").fetchall()
         connection.execute("UPDATE coding_jobs SET status='interrupted',error='Core再起動で中断しました。自動再実行していません。' WHERE status='running'")
+        connection.execute("UPDATE coding_jobs SET status='ready_for_review',error='Core再起動によりCI確認・マージが中断されました。再度実行してください。' WHERE status='merging'")
         connection.execute("UPDATE coding_pc_actions SET status='unknown' WHERE status='running'")
         connection.execute("UPDATE coding_pc_actions SET status='rejected' WHERE status='proposed' AND job_id IN "
                            "(SELECT id FROM coding_jobs WHERE status='interrupted')")

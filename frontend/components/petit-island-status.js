@@ -9,14 +9,14 @@
 
   // Only actively running work, approval waits, and review/stop notices belong in the Island;
   // queued/proposed jobs are waiting to start and are not "開発中".
-  const ACTIVE_JOB_STATUSES = new Set(['running', 'ready_for_review', 'waiting_approval']);
+  const ACTIVE_JOB_STATUSES = new Set(['running', 'merging', 'ready_for_review', 'waiting_approval']);
   // Jobs that stopped without a result are announced for a day, like a finished one.
   const STOPPED_JOB_STATUSES = new Set(['failed', 'checks_failed', 'interrupted']);
   const STOPPED_NOTICE_MS = 24 * 60 * 60 * 1000;
   // One-time notices: shown until the user has gone to Develop once.
   const NOTICE_JOB_STATUSES = new Set(['ready_for_review', ...STOPPED_JOB_STATUSES]);
   const JOB_LABELS = {
-    running: '開発中', queued: '開発待機中', ready_for_review: '完了しました', proposed: '開発提案',
+    running: '開発中', merging: 'CI確認・マージ中', queued: '開発待機中', ready_for_review: '完了しました', proposed: '開発提案',
     waiting_approval: '承認待ちです', failed: '開発が失敗しました', checks_failed: 'チェック失敗',
     interrupted: '開発が中断しました',
   };
