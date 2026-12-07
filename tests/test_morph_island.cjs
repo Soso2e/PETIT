@@ -150,6 +150,7 @@ test('petit-island-status prioritizes ephemeral chat/voice, coding jobs, notific
   const body = new FakeElement();
   const navCalls = [];
   const openedJobs = [];
+  const mascotNotices = [];
   const mockFetchData = {
     '/api/work-sessions/active': { session: { status: 'active', task_title: '設計レビュー', started_at: new Date(Date.now() - 65000).toISOString(), paused_total_seconds: 0 } },
     '/api/coding/activity?limit=10': { jobs: [] },
@@ -163,6 +164,7 @@ test('petit-island-status prioritizes ephemeral chat/voice, coding jobs, notific
     removeEventListener: (ev) => winListeners.delete(ev),
     PetitAppShell: { activateView: (view) => navCalls.push(view) },
     PetitDevelopment: { openJobThread: (jobId) => openedJobs.push(jobId) },
+    PetitMascotWeb: { notify: (text, options) => { mascotNotices.push({ text, options }); return true; } },
   };
   const document = {
     readyState: 'complete',
@@ -337,6 +339,22 @@ test('petit-island-status prioritizes ephemeral chat/voice, coding jobs, notific
   await ctx.window.PetitIslandStatus.refresh();
   assert.equal(islandEl.dataset.state, 'notification');
   assert.equal(label(), '10分後に予定');
+  assert.ok(mascotNotices.some((n) => n.text === '10分後に予定'), 'notification should speak via mascot bubble');
+  assert.ok(mascotNotices.some((n) => n.text.includes('開発が終わったよ！') && n.options?.emotion === 'joy'), 'finished job should speak via mascot bubble');
+
+  // Re-polling the same unread notification does not repeat the speech bubble.
+  const countBeforeRepoll = mascotNotices.length;
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(mascotNotices.length, countBeforeRepoll);
+
+  // When two new notifications arrive at once, they are summarized into one bubble.
+  mockFetchData['/api/notifications/events?state=unread&limit=10'].events.unshift(
+    { id: 4, category: 'schedule_reminder', title: '夕礼', message: '17時から開始', created_at: now },
+    { id: 5, category: 'schedule_reminder', title: '資料提出', created_at: now },
+  );
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(mascotNotices.length, countBeforeRepoll + 1);
+  assert.equal(mascotNotices.at(-1).text, '夕礼: 17時から開始 ほか1件');
 
   ctx.window.PetitIslandStatus.destroy();
 });
