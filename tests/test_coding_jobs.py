@@ -508,10 +508,14 @@ def test_checks_respect_global_autocrlf_and_still_detect_added_whitespace(reposi
     edited.write_bytes(b"unchanged trailing space  \nold text\n")
     jobs.git(repository, "add", "--", edited.name)
     jobs.git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline whitespace")
-    edited.write_bytes(b"unchanged trailing space  \r\nnew text\r\n")
+    edited.write_bytes(b"unchanged trailing space  \r\nnew text\r\n\r\n")
     assert jobs.checks(repository)["ok"]
     edited.write_bytes(b"unchanged trailing space  \r\nnew text  \r\n")
-    assert jobs.checks(repository)["static"] == [{"kind": "diff_whitespace", "ok": False}]
+    static = jobs.checks(repository)["static"]
+    assert len(static) == 1
+    assert static[0]["kind"] == "diff_whitespace"
+    assert static[0]["ok"] is False
+    assert "notes.txt:" in static[0]["detail"]
 
 
 def test_checks_and_diff_skip_protected_untracked_paths(repository, client):

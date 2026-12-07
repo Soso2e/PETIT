@@ -154,9 +154,10 @@ def ensure_schema():
 
 
 class GitCommandError(ValueError):
-    def __init__(self, returncode):
+    def __init__(self, returncode, output=""):
         super().__init__("Git操作に失敗しました。リポジトリと開始コミットを確認してください。")
         self.returncode = returncode
+        self.output = output
 
 
 def git(root, *args):
@@ -175,7 +176,7 @@ def git(root, *args):
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     result = subprocess.run([*command, *args], env=env, **options)
     if result.returncode:
-        raise GitCommandError(result.returncode)
+        raise GitCommandError(result.returncode, result.stdout.decode("utf-8", "replace"))
     return result.stdout.decode("utf-8", "replace")
 
 
@@ -1054,12 +1055,16 @@ def checks(workspace, base="HEAD"):
                 **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
             result.append({"path": name, "ok": proc.returncode == 0, "kind": "javascript_syntax"})
     try:
-        git(workspace, "-c", "core.whitespace=cr-at-eol", "diff", "--no-ext-diff", "--check", base, "--")
+        git(workspace, "-c", "core.whitespace=cr-at-eol,-blank-at-eof", "diff", "--no-ext-diff", "--check", base, "--")
         result.append({"kind": "diff_whitespace", "ok": True})
     except GitCommandError as exc:
         if exc.returncode != 2:
             raise
-        result.append({"kind": "diff_whitespace", "ok": False})
+        lines = [line.strip() for line in exc.output.splitlines() if line.strip()]
+        entry = {"kind": "diff_whitespace", "ok": False}
+        if lines:
+            entry["detail"] = "\n".join(lines[:10])[:500]
+        result.append(entry)
     return {"ok": all(x["ok"] for x in result), "static": result, "tests": "not_run", "host": "not_verified"}
 
 
