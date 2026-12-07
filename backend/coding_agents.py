@@ -1,11 +1,15 @@
 """Run development agents in the job workspace or through the Core tools."""
 import json
+import os
 from pathlib import Path
 import queue
+import sys
 import tempfile
 import time
 
-from . import antigravity_cli, antigravity_cli_brain, claude_code_brain, codex_brain, coding_stream, config
+from . import antigravity_cli, antigravity_cli_brain, claude_code_brain, codex_brain, coding_bridge, coding_stream, config
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 CATALOG = [{"type": "function", "function": {"name": name, "description": description, "parameters": schema}}
     for name, description, schema in [
@@ -50,14 +54,15 @@ PC_CATALOG = CATALOG[:3] + [
     _tool("read_pc_file", "Read a bounded UTF-8 file at an absolute PC path (optionally specify 1-based start_line/end_line).",
           required=["path"], path=PATH, start_line=LINE, end_line=LINE),
     _tool("copy_pc_file_to_workspace", "Copy a PC file into job scratch without changing its original.", path=PATH, destination=PATH),
-    _tool("write_pc_file", "Propose replacing a PC file with a job scratch file; waits for approval.", path=PATH, source=PATH),
+    _tool("write_pc_file", "Propose writing or replacing a PC file with either direct UTF-8 content or a job scratch file (source); waits for approval.",
+          required=["path"], path=PATH, source=PATH, content={"type": "string", "maxLength": 512000}),
     _tool("move_pc_file", "Propose moving a PC file to an unused destination; waits for approval.", path=PATH, destination=PATH),
     _tool("delete_pc_file", "Propose deleting one PC file; waits for approval.", path=PATH),
     _tool("run_pc_command", "Run a whitelisted read-only command immediately, or propose a command in an absolute PC folder for user approval.", path=PATH, argv=ARGV),
 ]
 PC_INSTRUCTIONS = """Use PETIT tools to search, list and read the PC scope selected by the user.
 Use list_pc_dir (with "" for drives/root or an absolute path) to inspect folder contents; do not propose run_pc_command just to list files or directories.
-Copy necessary files into job scratch and work there. list_files, read_file and write_file refer only to scratch.
+To create or edit a PC file, prefer calling write_pc_file directly with path and content (full UTF-8 file text) in one step instead of copying to scratch first. Only use copy_pc_file_to_workspace and scratch (list_files/read_file/write_file) for large multi-step staging.
 Any direct write, move, deletion or non-whitelisted command on the PC must be proposed with its exact paths and arguments.
 If run_pc_command returns executed=True, use its stdout/stderr directly. If it returns approval_required=True, stop and inform the user; once approved, this job will automatically resume with the command output.
 Do not claim that pending actions ran. Report the results in Japanese.
@@ -144,6 +149,22 @@ def run_git(provider, target, goal, workspace, check, progress, *, resume=None, 
 
 
 def _run_claude_git(target, prompt, workspace, check, progress, resume=None, on_session=lambda _id: None, *, extra_dirs=()):
+    return _run_claude_stream(target, prompt, workspace, check, progress, resume, on_session, extra_dirs=extra_dirs)
+
+
+def _run_claude_stream(
+    target,
+    prompt,
+    workspace,
+    check,
+    progress,
+    resume=None,
+    on_session=lambda _id: None,
+    *,
+    extra_dirs=(),
+    extra_args=(),
+    env_extra=None,
+):
     binary = claude_code_brain.executable()
     label = claude_code_brain.LABEL
     if not binary:
@@ -152,6 +173,7 @@ def _run_claude_git(target, prompt, workspace, check, progress, resume=None, on_
                "--permission-mode", "bypassPermissions"]
     for extra in extra_dirs:
         command += ["--add-dir", str(extra)]
+    command += list(extra_args)
     if resume:
         command += ["--resume", resume]
     if target.get("model"):
@@ -208,10 +230,13 @@ def _run_claude_git(target, prompt, workspace, check, progress, resume=None, on_
 
     check()
     progress("model_request")
+    env = claude_code_brain.environment()
+    if env_extra:
+        env.update(env_extra)
     try:
         code, _, error = antigravity_cli_brain.invoke(
             command, workspace, prompt, check, timeout=config.CODING_JOB_TIMEOUT_SECONDS, raw_stdin=True,
-            env=claude_code_brain.environment(), label=label, on_line=observe,
+            env=env, label=label, on_line=observe,
         )
     except UnicodeError:
         raise antigravity_cli_brain.CLIError("invalid_cli_protocol", label + "の出力を検証できませんでした。") from None
@@ -231,6 +256,21 @@ def _run_claude_git(target, prompt, workspace, check, progress, resume=None, on_
 
 
 def _run_antigravity_git(target, prompt, workspace, check, progress, resume=None, on_session=lambda _id: None, *, extra_dirs=()):
+    return _run_antigravity_stream(target, prompt, workspace, check, progress, resume, on_session, extra_dirs=extra_dirs)
+
+
+def _run_antigravity_stream(
+    target,
+    prompt,
+    workspace,
+    check,
+    progress,
+    resume=None,
+    on_session=lambda _id: None,
+    *,
+    extra_dirs=(),
+    extra_args=(),
+):
     binary = antigravity_cli.executable()
     if not binary:
         raise antigravity_cli_brain.CLIError("not_configured", "公式Antigravity CLIが見つかりません。")
@@ -239,6 +279,7 @@ def _run_antigravity_git(target, prompt, workspace, check, progress, resume=None
                "--mode=auto", "--dangerously-skip-permissions"]
     for extra in extra_dirs:
         command += ["--add-dir", str(extra)]
+    command += list(extra_args)
     if resume:
         command += ["--conversation", antigravity_cli.conversation_id(resume)]
     if target.get("model"):
@@ -480,6 +521,89 @@ def _prune_tool_messages(messages, keep_recent_rounds=2):
     return pruned
 
 
+def run_pc(provider, target, goal, workspace, invoke, check, progress, *,
+           catalog=PC_CATALOG, instructions=PC_INSTRUCTIONS,
+           resume=None, on_session=None, job_id=""):
+    """Run a PC-mode coding job in one CLI session using Core-mediated tools."""
+    session = on_session or (lambda _id: None)
+    if provider == "codex":
+        with tempfile.TemporaryDirectory(prefix="petit-codex-development-") as codex_dir:
+            client = codex_brain.RPC(workspace=codex_dir)
+            try:
+                return _run_codex(client, target, goal, invoke, check, progress, catalog, instructions,
+                                  development=False, persist_session=True, resume=resume, on_session=session)
+            finally:
+                client.close()
+    if provider not in {"claude_code", "antigravity_cli"}:
+        raise ValueError("unsupported_coding_provider")
+    token = coding_bridge.issue(job_id or "pc", invoke, catalog, check=check, progress=progress)
+    try:
+        core_url = os.getenv("PETIT_CORE_URL", f"http://127.0.0.1:{config.PORT}")
+        if not coding_bridge.core_available(core_url, token):
+            return run(provider, target, goal, invoke, check, progress, catalog=catalog, instructions=instructions)
+        mcp_server = {
+            "command": sys.executable,
+            "args": ["-m", "backend.petit_mcp"],
+            "env": {
+                "PETIT_CORE_URL": core_url,
+                "PETIT_BRIDGE_TOKEN": token,
+                "PETIT_BRIDGE_BASE_PATH": "/api/coding-bridge",
+                "PYTHONPATH": str(REPO_ROOT),
+            },
+        }
+        if provider == "claude_code":
+            with tempfile.TemporaryDirectory(prefix="petit-claude-pc-", ignore_cleanup_errors=True) as mcp_dir:
+                mcp_path = Path(mcp_dir) / "mcp.json"
+                mcp_path.write_text(
+                    json.dumps({"mcpServers": {"petit": {"type": "stdio", **mcp_server}}}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                extra_args = [
+                    "--strict-mcp-config", "--mcp-config", str(mcp_path),
+                    "--tools", "", "--disable-slash-commands",
+                    "--append-system-prompt", instructions,
+                ]
+                return _run_claude_stream(
+                    target, goal, workspace, check, progress, resume, session,
+                    extra_args=extra_args, env_extra={"PYTHONPATH": str(REPO_ROOT)},
+                )
+        with tempfile.TemporaryDirectory(prefix="petit-agy-pc-", ignore_cleanup_errors=True) as agy_dir:
+            agy_root = Path(agy_dir)
+            agents_dir = agy_root / ".agents" / "agents"
+            agents_dir.mkdir(parents=True)
+            agent_body = (
+                "---\n"
+                "name: petit-pc-agent\n"
+                "description: PETIT PC-mode agent using Core MCP tools only.\n"
+                "tools: [finish]\n"
+                "mainAgent: true\n"
+                "subagent: false\n"
+                'commandExecutionPolicy: "off"\n'
+                'mcpServers: ["petit"]\n'
+                "skills: []\n"
+                "plugins: []\n"
+                "---\n"
+                + instructions
+            )
+            (agents_dir / "petit-pc-agent.md").write_text(agent_body, encoding="utf-8")
+            settings_path = agy_root / "settings.json"
+            settings_path.write_text(
+                json.dumps({"mcpServers": {"petit": mcp_server}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            extra_args = [
+                "--agent", "petit-pc-agent",
+                "--settings", str(settings_path),
+                "--disable-slash-commands",
+            ]
+            return _run_antigravity_stream(
+                target, goal, agy_root, check, progress, resume, session,
+                extra_args=extra_args,
+            )
+    finally:
+        coding_bridge.revoke(token)
+
+
 def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, instructions=INSTRUCTIONS):
     messages = [{"role": "system", "content": instructions}, {"role": "user", "content": goal}]
     if provider in {"antigravity_cli", "claude_code"}:
@@ -544,7 +668,7 @@ def run(provider, target, goal, invoke, check, progress, *, catalog=CATALOG, ins
 
 
 def _run_codex(client, target, goal, invoke, check, progress, catalog, instructions, *, development=False,
-               resume=None, on_session=lambda _id: None):
+               persist_session=False, resume=None, on_session=lambda _id: None):
     reply, final = "", ""
     seen = {}
     if (client.request("account/read", {"refreshToken": False}).get("account") or {}).get("type") != "chatgpt":
@@ -559,7 +683,8 @@ def _run_codex(client, target, goal, invoke, check, progress, catalog, instructi
         # Persisted so that the next job in the same checkout can resume this thread.
         params = {"cwd": str(client.workspace), "sandbox": "danger-full-access", "approvalPolicy": "never"}
     if target.get("model"):params["model"] = target["model"]
-    if development and resume:
+    save_session = development or persist_session
+    if save_session and resume:
         try:
             started = client.request("thread/resume", {**params, "threadId": resume, "excludeTurns": True})
         except codex_brain.ResumeUnavailable:
@@ -567,10 +692,10 @@ def _run_codex(client, target, goal, invoke, check, progress, catalog, instructi
         if started["thread"]["id"] != resume:
             raise ValueError("codex_thread_mismatch")
     else:
-        if development:
+        if save_session:
             params["ephemeral"] = False
         started = client.request("thread/start", params)
-    if development:
+    if save_session:
         on_session(started["thread"]["id"])
     if not development and any(not path.is_relative_to(Path(client.workspace).resolve()) for path in codex_brain.instruction_sources(started)):
         raise ValueError("Codexがジョブ外の指示ファイルを参照しました。")

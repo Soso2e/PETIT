@@ -78,7 +78,7 @@ def _same_origin_or_agent_token(request: Request):
     _same_origin(request)
 
 
-TOKEN_AUTH_PREFIXES = ("/api/agent-bridge/", "/api/channels/discord/", "/api/guild/")
+TOKEN_AUTH_PREFIXES = ("/api/agent-bridge/", "/api/coding-bridge/", "/api/channels/discord/", "/api/guild/")
 
 
 def install(app):
