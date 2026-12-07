@@ -27,6 +27,7 @@ from . import (
     notion_webhook,
     notifications,
     pending_actions,
+    shadow_eval_api,
     shortcut_voice,
     support_api,
     tools,
@@ -60,6 +61,7 @@ def build_modules() -> tuple[ModuleDefinition, ...]:
             routers=(pending_actions.router,),
             dependencies=("builtin-tools",),
         ),
+        ModuleDefinition(id="shadow-eval", routers=(shadow_eval_api.router,)),
         ModuleDefinition(id="work-sessions", routers=(work_sessions.router,)),
         ModuleDefinition(id="workspace-context", routers=(workspace_context.router,), registrars=(workspace_context.register,)),
         ModuleDefinition(

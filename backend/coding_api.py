@@ -197,6 +197,12 @@ def activity(limit: int = 30):
     return jobs.activity_summary(limit)
 
 
+@router.get("/stats/day")
+def day_stats(date: str | None = None):
+    """Return daily submitted coding job count and execution time (JST)."""
+    return call(development_threads.day_stats, date)
+
+
 @router.get("/workspaces")
 def workspaces():
     return {"repositories": call(development_threads.repositories)}
@@ -291,7 +297,7 @@ async def stream(job_id: str, request: Request):
                 }, ensure_ascii=False)
                 yield f"event: draft\ndata: {payload}\n\n"
                 last_sent = time.monotonic()
-            if status not in {"queued", "running"}:
+            if status not in {"queued", "running", "merging"}:
                 return
             previous_status = status
             if time.monotonic() - last_sent > 15:
@@ -403,12 +409,9 @@ def diff(job_id: str):
 
 @router.post("/jobs/{job_id}/complete", dependencies=[Depends(setup_api._same_origin)])
 def complete(job_id: str):
-    job = call(jobs.get, job_id)
-    if job["status"] != "ready_for_review":raise HTTPException(409, "静的チェック成功後のレビュー待ちタスクだけ完了にできます。")
-    validation = {**job["checks"], "tests": job["tests"]}
-    jobs.finish(job_id, "completed", summary=job["summary"], checks=validation)
-    if job.get("task_id"):
-        with db.get_connection() as connection:
-            connection.execute("UPDATE tasks_cache SET status='done',done_date=?,updated_at=? WHERE id=? AND source='local' AND external_id=?",
-                (db.now_iso(), db.now_iso(), job["task_id"], "petit-coding:" + job_id))
-    return jobs.get(job_id)
+    return call(jobs.complete_job, job_id)
+
+
+@router.post("/jobs/{job_id}/merge", dependencies=[Depends(setup_api._same_origin)])
+def merge(job_id: str):
+    return call(jobs.start_merge_after_ci, job_id)

@@ -528,7 +528,12 @@
   async function sendTestNotification() {
     if (desktop) {
       setBusy(true);
-      try { const result = await desktop.test(); desktopStatus = result; setState(result.message, Boolean(result.error)); }
+      try {
+        const result = await desktop.test();
+        desktopStatus = result;
+        setState(result.message, Boolean(result.error));
+        if (!result.error) window.PetitMascotWeb?.notify?.("テスト通知だよ！");
+      }
       catch (error) { setState(`通知テストに失敗しました: ${error.message}`, true); }
       finally { setBusy(false); }
       return;
@@ -541,6 +546,7 @@
         body: JSON.stringify({}),
       });
       setState(`テスト通知を${result.sent}件送信しました。`);
+      window.PetitMascotWeb?.notify?.("テスト通知だよ！");
       await loadEvents();
     } catch (error) {
       setState(`テスト通知に失敗しました: ${error.message}`, true);

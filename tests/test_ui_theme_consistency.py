@@ -42,6 +42,15 @@ class UiThemeConsistencyTests(unittest.TestCase):
         self.assertIn("--ui-data-4:", css)
         self.assertNotIn("rgba(190, 102, 255", (FRONTEND / "petit-ui-preferences.css").read_text(encoding="utf-8"))
 
+    def test_development_activity_highlight_uses_primary_palette(self) -> None:
+        css = (FRONTEND / "development.css").read_text(encoding="utf-8")
+        block = css.split('.development-repository-card[data-activity-level="1"]', 1)[1].split(
+            ".development-repository-card:disabled", 1
+        )[0]
+        self.assertIn("--ui-primary", block)
+        self.assertNotIn("--ui-data-", block)
+        self.assertNotIn("121, 180, 157", block)
+
 
 if __name__ == "__main__":
     unittest.main()

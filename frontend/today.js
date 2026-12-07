@@ -31,6 +31,7 @@
   let busy = false;
   let hasToday = false;
   let hasWeek = false;
+  let hasDevelop = false;
   let selectedDate = "";
   let renderedDate = "";
   let todayDate = "";
@@ -123,6 +124,55 @@
     hasToday = true;
   };
 
+  const renderDevelop = (data) => {
+    const isToday = !selectedDate || data.date === todayDate;
+    const title = byId("stats-develop-title");
+    if (title) title.textContent = `${isToday ? "今日" : formatDate(data.date)}の開発`;
+    const jobCount = Math.max(0, Number(data.job_count) || 0);
+    const total = seconds(data.total_seconds);
+    const repos = Array.isArray(data.repositories) ? data.repositories : [];
+    const jobsEl = byId("today-develop-jobs");
+    const jobsMetaEl = byId("today-develop-jobs-meta");
+    const durationEl = byId("today-develop-duration");
+    const repoCountEl = byId("today-develop-repos-count");
+    const listEl = byId("today-develop-repos");
+    if (!jobsEl || !durationEl || !repoCountEl || !listEl) return;
+
+    jobsEl.textContent = `${jobCount}件`;
+    const parts = [];
+    if (data.completed_count) parts.push(`完了 ${data.completed_count}`);
+    if (data.running_count) parts.push(`進行中 ${data.running_count}`);
+    if (data.failed_count) parts.push(`失敗・中断 ${data.failed_count}`);
+    if (jobsMetaEl) jobsMetaEl.textContent = parts.length ? parts.join(" · ") : (jobCount ? "" : "送信なし");
+    durationEl.textContent = formatDuration(total);
+    repoCountEl.textContent = `${repos.length}件`;
+
+    listEl.replaceChildren();
+    const maxSeconds = Math.max(0, ...repos.map(r => seconds(r.total_seconds)));
+    const maxJobs = Math.max(0, ...repos.map(r => Math.max(0, Number(r.job_count) || 0)));
+    repos.forEach((repo) => {
+      const repoSeconds = seconds(repo.total_seconds);
+      const repoJobs = Math.max(0, Number(repo.job_count) || 0);
+      const share = total > 0 ? Math.min(100, (repoSeconds / total) * 100)
+        : (maxJobs > 0 ? Math.min(100, (repoJobs / maxJobs) * 100) : 0);
+      const row = element("article", "stats-task-row");
+      const header = element("div", "stats-task-label");
+      header.append(
+        element("strong", "", repo.name || "プロジェクトなし"),
+        element("span", "", `${repoJobs}件 · ${formatDuration(repoSeconds)}`)
+      );
+      const track = element("div", "stats-task-track");
+      const bar = element("div", "stats-task-bar");
+      bar.style.width = `${maxSeconds > 0 || maxJobs > 0 ? share : 0}%`;
+      track.setAttribute("aria-hidden", "true");
+      track.append(bar);
+      row.append(header, track);
+      listEl.append(row);
+    });
+    if (!repos.length) listEl.append(empty(`${isToday ? "今日" : "この日"}の開発ジョブはまだありません。`));
+    hasDevelop = true;
+  };
+
   const renderWeek = (data) => {
     todayDate = data.date_to;
     byId("stats-date").max = todayDate;
@@ -163,8 +213,12 @@
     const data = await response.json();
     if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
     if (!Number.isFinite(data.total_seconds)) throw new Error("作業記録の形式を確認できませんでした。");
-    if (!url.includes("/summary") && (!Array.isArray(data.sessions) || !Array.isArray(data.tasks) || !data.date)) throw new Error("作業記録を確認できませんでした。");
-    if (url.includes("/summary") && (!Array.isArray(data.daily) || data.daily.length !== 7 || !data.date_from || !data.date_to)) throw new Error("7日間の作業記録を確認できませんでした。");
+    const isCodingStats = url.includes("/api/coding/stats/day");
+    if (isCodingStats && (!Number.isFinite(data.job_count) || !Array.isArray(data.repositories) || !data.date)) {
+      throw new Error("開発記録を確認できませんでした。");
+    }
+    if (!isCodingStats && !url.includes("/summary") && (!Array.isArray(data.sessions) || !Array.isArray(data.tasks) || !data.date)) throw new Error("作業記録を確認できませんでした。");
+    if (!isCodingStats && url.includes("/summary") && (!Array.isArray(data.daily) || data.daily.length !== 7 || !data.date_from || !data.date_to)) throw new Error("7日間の作業記録を確認できませんでした。");
     return data;
   };
 
@@ -178,13 +232,16 @@
     panel.setAttribute("aria-busy", "true");
     byId("stats-load-state").textContent = "作業記録を更新中…";
     byId("stats-week-state").textContent = "";
+    const developStateEl = byId("stats-develop-state");
+    if (developStateEl) developStateEl.textContent = "";
     const results = await Promise.allSettled([
       requestJson(selectedDate ? `/api/work-sessions/days/${selectedDate}` : "/api/work-sessions/today", controller.signal),
       requestJson("/api/work-sessions/summary?days=7", controller.signal),
+      requestJson(selectedDate ? `/api/coding/stats/day?date=${encodeURIComponent(selectedDate)}` : "/api/coding/stats/day", controller.signal),
     ]);
     window.clearTimeout(timeout);
     if (token !== generation) return;
-    const [today, week] = results;
+    const [today, week, develop] = results;
     if (today.status === "fulfilled") {
       if (!selectedDate) todayDate = today.value.date;
       renderToday(today.value);
@@ -198,17 +255,30 @@
       byId("stats-week-state").textContent = `${hasWeek ? "前回のグラフです。" : ""}7日間の記録を取得できませんでした。`;
       if (!hasWeek) byId("stats-week-chart").replaceChildren(empty("更新して再試行できます。"));
     }
+    if (develop.status === "fulfilled") {
+      renderDevelop(develop.value);
+      if (developStateEl) developStateEl.textContent = "";
+    } else {
+      if (developStateEl) developStateEl.textContent = `${hasDevelop ? "前回の表示です。" : ""}開発記録を取得できませんでした。`;
+      if (!hasDevelop && byId("today-develop-repos")) byId("today-develop-repos").replaceChildren(empty("更新して再試行できます。"));
+    }
     busy = false; byId("refresh-today").disabled = false; panel.removeAttribute("aria-busy");
   };
   const chooseDate = (date) => {
     rememberDraft();
     selectedDate = date === todayDate ? "" : date;
     hasToday = false;
+    hasDevelop = false;
     renderedDate = "";
     byId("today-total").textContent = "—";
     byId("today-title").textContent = `${formatDate(date)}の記録を読み込み中…`;
     byId("today-message").textContent = "選んだ日の記録を確認しています。";
-    for (const id of ["today-session-count", "today-task-count", "today-longest"]) byId(id).textContent = "—";
+    for (const id of ["today-session-count", "today-task-count", "today-longest", "today-develop-jobs", "today-develop-duration", "today-develop-repos-count"]) {
+      const el = byId(id);
+      if (el) el.textContent = "—";
+    }
+    if (byId("today-develop-jobs-meta")) byId("today-develop-jobs-meta").textContent = "";
+    if (byId("today-develop-repos")) byId("today-develop-repos").replaceChildren();
     byId("today-tasks").replaceChildren(); byId("today-timeline").replaceChildren();
     noteInput.disabled = true; noteInput.value = ""; byId("stats-reflection-save").disabled = true;
     byId("stats-reflection-reload").disabled = true;

@@ -81,13 +81,6 @@ GIT_NATIVE_NOTE = (
     "\n\n（PETITからの補足: 変更を伴う作業がひと段落したらpushしてPRを作成してください。"
     "mergeは依頼時のみ。結果は日本語で報告してください。）"
 )
-# External agent jobs work directly on the repository (no isolated copy) but must
-# never push, open PRs or merge — the owner reviews the diff in the Develop tab
-# before deciding what to do with it (#614).
-GIT_AGENT_NOTE = (
-    "\n\n（PETITからの補足: 変更はローカルにcommitするだけにしてください。"
-    "push・PR作成・mergeは一切しないでください。結果は日本語で報告してください。）"
-)
 
 
 def _describe_cli_tool(name, arguments, workspace=None):
@@ -135,8 +128,7 @@ def run_git(provider, target, goal, workspace, check, progress, *, resume=None, 
 
     ``resume`` is the CLI's own session ID from an earlier job in the same checkout.
     ``on_session`` receives the session ID as soon as the CLI reports it.
-    ``note`` overrides the default push/PR supplement; external agent jobs pass
-    ``GIT_AGENT_NOTE`` so the CLI commits locally without pushing (#614).
+    ``note`` overrides the default push/PR supplement when needed.
     """
     prompt = goal + note
     session = on_session or (lambda _id: None)

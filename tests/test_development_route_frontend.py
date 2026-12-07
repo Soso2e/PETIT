@@ -184,3 +184,28 @@ def test_develop_thread_attach_select_constrains_width_and_omits_full_path():
 
     modern = read("petit-modern.css")
     assert "body #development-thread-attach select" in modern
+
+
+def test_develop_review_panel_shows_ci_merge_button_when_merge_ready():
+    script = read("development.js")
+    assert 'merging: "CI確認・マージ中"' in script
+    assert 'if (job.merge_ready)' in script
+    assert '"CI確認後マージ"' in script
+    assert '/merge", "POST"' in script
+    assert 'status === "completed" && job?.pr?.state === "MERGED"' in script
+    assert "innerHTML" not in script
+
+    activity = read("coding-activity.js")
+    assert '"merging"' in activity
+    island = read("components/petit-island-status.js")
+    assert "'merging'" in island
+
+
+def test_develop_merging_preserves_reply_and_shows_phase_progress():
+    script = read("development.js")
+    assert 'if (status === "running" || status === "merging")' in script
+    assert 'if (active.has(job.status) && job.status !== "merging")' in script
+    assert 'if (job.status === "merging")' in script
+    assert "development-merge-phase" in script
+    assert 'element.dataset.progressStream = "true"' in script
+    assert 'currentEl?.querySelector("[data-progress-stream=\'true\']")' in script

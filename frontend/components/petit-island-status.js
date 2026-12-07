@@ -9,14 +9,14 @@
 
   // Only actively running work, approval waits, and review/stop notices belong in the Island;
   // queued/proposed jobs are waiting to start and are not "開発中".
-  const ACTIVE_JOB_STATUSES = new Set(['running', 'ready_for_review', 'waiting_approval']);
+  const ACTIVE_JOB_STATUSES = new Set(['running', 'merging', 'ready_for_review', 'waiting_approval']);
   // Jobs that stopped without a result are announced for a day, like a finished one.
   const STOPPED_JOB_STATUSES = new Set(['failed', 'checks_failed', 'interrupted']);
   const STOPPED_NOTICE_MS = 24 * 60 * 60 * 1000;
   // One-time notices: shown until the user has gone to Develop once.
   const NOTICE_JOB_STATUSES = new Set(['ready_for_review', ...STOPPED_JOB_STATUSES]);
   const JOB_LABELS = {
-    running: '開発中', queued: '開発待機中', ready_for_review: '完了しました', proposed: '開発提案',
+    running: '開発中', merging: 'CI確認・マージ中', queued: '開発待機中', ready_for_review: '完了しました', proposed: '開発提案',
     waiting_approval: '承認待ちです', failed: '開発が失敗しました', checks_failed: 'チェック失敗',
     interrupted: '開発が中断しました',
   };
@@ -37,11 +37,22 @@
 
   // "完了しました" is a one-time notice: once the user has gone to Develop for a job, it stays dismissed.
   const SEEN_KEY = 'petit-island-seen-reviews';
+  const ANNOUNCED_KEY = 'petit-mascot-announced-v1';
   const seenReviews = new Set();
-  try {
-    const saved = JSON.parse(window.localStorage?.getItem(SEEN_KEY) || '[]');
-    if (Array.isArray(saved)) saved.forEach((id) => seenReviews.add(String(id)));
-  } catch { /* Storage can be unavailable; the notice then resets on reload. */ }
+  const announcedNotices = new Set();
+  const loadIdSet = (key, target) => {
+    try {
+      const saved = JSON.parse(window.localStorage?.getItem(key) || '[]');
+      if (Array.isArray(saved)) saved.forEach((id) => target.add(String(id)));
+    } catch { /* Storage can be unavailable; the notice then resets on reload. */ }
+  };
+  const saveIdSet = (key, target) => {
+    try {
+      window.localStorage?.setItem(key, JSON.stringify([...target].slice(-200)));
+    } catch { /* Kept in memory for this page only. */ }
+  };
+  loadIdSet(SEEN_KEY, seenReviews);
+  loadIdSet(ANNOUNCED_KEY, announcedNotices);
 
   const visibleJobs = () => store.codingJobs.filter(
     (job) => !(NOTICE_JOB_STATUSES.has(job.status) && seenReviews.has(String(job.id))),
@@ -63,10 +74,78 @@
       changed = true;
     }
     if (!changed) return;
-    try {
-      window.localStorage?.setItem(SEEN_KEY, JSON.stringify([...seenReviews].slice(-200)));
-    } catch { /* Kept in memory for this page only. */ }
+    saveIdSet(SEEN_KEY, seenReviews);
     syncDisplay();
+  };
+
+  const truncateNotice = (text, max = 56) => {
+    const compact = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!compact) return '';
+    return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
+  };
+
+  const isMergeDevelopmentNotice = (item) => (
+    item?.category === 'development' && /マージ/.test(String(item?.title || ''))
+  );
+
+  const notificationMascotOptions = (item) => {
+    const title = String(item?.title || '');
+    if (/マージしました/.test(title)) return { emotion: 'joy', action: 'celebrate' };
+    if (/マージできませんでした/.test(title)) return { emotion: 'worried', action: 'shake' };
+    return undefined;
+  };
+
+  const formatNotificationNotice = (item) => {
+    const title = String(item?.title || '').trim();
+    const message = String(item?.body || item?.message || '').trim();
+    if (title && message && !message.includes(title)) return truncateNotice(`${title}: ${message}`);
+    return truncateNotice(title || message || '新しい通知があるよ');
+  };
+
+  const formatJobNotice = (job) => {
+    const summary = truncateNotice(job?.summary || '', 26);
+    const suffix = summary ? `（${summary}）` : '';
+    if (job.status === 'ready_for_review') {
+      return { text: `開発が終わったよ！${suffix}`, options: { emotion: 'joy', action: 'celebrate' } };
+    }
+    if (job.status === 'waiting_approval') {
+      return { text: `承認待ちがあるよ！${suffix}`, options: { emotion: 'curious', action: 'nod' } };
+    }
+    const label = JOB_LABELS[job.status] || '開発が止まったよ';
+    return { text: `${label}${suffix}`, options: { emotion: 'worried', action: 'shake' } };
+  };
+
+  const announceMascotNotices = () => {
+    const mascotWeb = window.PetitMascotWeb;
+    if (!mascotWeb?.notify) return;
+
+    const unseenJobs = visibleJobs().filter(
+      (job) => (NOTICE_JOB_STATUSES.has(job.status) || job.status === 'waiting_approval')
+        && job?.id != null
+        && !announcedNotices.has(`j:${job.id}:${job.status}`),
+    );
+    const unseenNotifs = store.notifications.filter(
+      (item) => item?.id != null && !announcedNotices.has(`n:${item.id}`),
+    );
+    if (!unseenJobs.length && !unseenNotifs.length) return;
+
+    let spoken = false;
+    if (unseenJobs.length) {
+      const targetJob = unseenJobs.find((j) => j.status === 'waiting_approval') || unseenJobs[0];
+      const { text, options } = formatJobNotice(targetJob);
+      spoken = Boolean(mascotWeb.notify(text, options));
+    } else {
+      const latest = unseenNotifs[0];
+      const baseText = formatNotificationNotice(latest);
+      const extra = unseenNotifs.length > 1 ? ` ほか${unseenNotifs.length - 1}件` : '';
+      const options = notificationMascotOptions(latest);
+      spoken = Boolean(options ? mascotWeb.notify(`${baseText}${extra}`, options) : mascotWeb.notify(`${baseText}${extra}`));
+    }
+    if (!spoken) return;
+
+    for (const job of unseenJobs) announcedNotices.add(`j:${job.id}:${job.status}`);
+    for (const item of unseenNotifs) announcedNotices.add(`n:${item.id}`);
+    saveIdSet(ANNOUNCED_KEY, announcedNotices);
   };
 
   const formatElapsed = (session) => {
@@ -114,10 +193,14 @@
         : NOTICE_JOB_STATUSES.has(runningJob.status) || runningJob.status === 'waiting_approval'
           ? 'タップして確認'
           : 'Developで確認できます';
+      const sessionTrailing = store.activeSession?.status === 'active'
+        ? formatElapsed(store.activeSession)
+        : '';
       return {
         state: 'develop',
         label: statusText,
         detail,
+        trailing: sessionTrailing,
         badge: '',
         view: 'development',
         jobId: runningJob.id,
@@ -197,12 +280,15 @@
           || (STOPPED_JOB_STATUSES.has(j.status) && isRecent(j.updated_at, STOPPED_NOTICE_MS)));
       }
       if (notifData && Array.isArray(notifData.events)) {
-        // Fresh unread notices only; older ones stay in the notification centre. Develop jobs show as jobs above.
+        // Fresh unread notices only; older ones stay in the notification centre. Develop jobs show as jobs above,
+        // except CI-merge outcome notices which have no dedicated codingJobs notice state.
         store.notifications = notifData.events.filter(
-          (item) => item.category !== 'development' && isRecent(item.created_at, NOTIFICATION_NOTICE_MS),
+          (item) => (item.category !== 'development' || isMergeDevelopmentNotice(item))
+            && isRecent(item.created_at, NOTIFICATION_NOTICE_MS),
         );
       }
       syncDisplay();
+      announceMascotNotices();
     } finally {
       fetching = false;
     }
@@ -270,6 +356,7 @@
     document.addEventListener('petit:mascot', onMascotSignal);
     document.addEventListener('petit:working-task', () => { void refresh(); });
     window.addEventListener('petit:area-change', onAreaChange);
+    window.addEventListener('petit:mascot-web-ready', announceMascotNotices);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) void refresh();
     });
@@ -299,6 +386,7 @@
       if (tickTimer) clearInterval(tickTimer);
       document.removeEventListener('petit:mascot', onMascotSignal);
       window.removeEventListener('petit:area-change', onAreaChange);
+      window.removeEventListener('petit:mascot-web-ready', announceMascotNotices);
       island?.destroy();
     },
   });

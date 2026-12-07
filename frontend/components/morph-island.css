@@ -178,7 +178,8 @@
   color: var(--ui-text, var(--text, #f0f0ed));
 }
 
-.petit-morph-island[data-state="session"] .petit-morph-island__trailing {
+.petit-morph-island[data-state="session"] .petit-morph-island__trailing,
+.petit-morph-island[data-state="develop"] .petit-morph-island__trailing {
   color: var(--ui-ok, var(--ok, #82ad94));
 }
 
