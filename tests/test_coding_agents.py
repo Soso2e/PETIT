@@ -335,3 +335,99 @@ def test_git_clis_receive_add_dir_flags_for_extra_dirs(monkeypatch, tmp_path):
     assert extra_a in seen_commands[0] and extra_b in seen_commands[0]
     assert seen_commands[1].count("--add-dir") == 1
     assert extra_a in seen_commands[1]
+
+
+def test_compact_tool_output_bounds_large_payloads():
+    cmd_out = coding_agents._compact_tool_output(
+        "run_pc_command",
+        {"executed": True, "returncode": 0, "stdout": "A" * 5000 + "Z" * 6000, "stderr": "E" * 6000},
+    )
+    assert cmd_out["stdout_truncated"] is True
+    assert "中略" in cmd_out["stdout"]
+    assert cmd_out["stdout"].startswith("A" * 100)
+    assert cmd_out["stdout"].endswith("Z" * 100)
+    assert cmd_out["stderr_truncated"] is True
+
+    dir_out = coding_agents._compact_tool_output(
+        "list_pc_dir",
+        {"path": "C:/test", "directories": [f"d{i}" for i in range(150)], "files": ["a.txt"]},
+    )
+    assert dir_out["truncated"] is True
+    assert dir_out["directories_total"] == 150
+    assert len(dir_out["directories"]) == 100
+
+    read_out = coding_agents._compact_tool_output(
+        "read_pc_file",
+        {"content": "x" * 40000},
+    )
+    assert read_out["truncated"] is True
+    assert read_out["original_chars"] == 40000
+    assert len(read_out["content"]) == 32000
+
+
+def test_prune_tool_messages_compacts_old_and_superseded_results():
+    big_a = json.dumps({"content": "A" * 1000}, ensure_ascii=False)
+    big_b = json.dumps({"content": "B" * 1000}, ensure_ascii=False)
+    big_a2 = json.dumps({"content": "A2" * 600}, ensure_ascii=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "goal"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read_pc_file", "arguments": '{"path":"C:/a.txt"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": big_a},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c2", "type": "function", "function": {"name": "read_pc_file", "arguments": '{"path":"C:/b.txt"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "c2", "content": big_b},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c3", "type": "function", "function": {"name": "read_pc_file", "arguments": '{"path":"C:/a.txt"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "c3", "content": big_a2},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c4", "type": "function", "function": {"name": "list_pc_dir", "arguments": '{"path":"C:/"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "c4", "content": json.dumps({"directories": ["x"], "files": []})},
+    ]
+    pruned = coding_agents._prune_tool_messages(messages, keep_recent_rounds=2)
+    # Round 1 (c1) is older than recent 2 rounds AND superseded by c3.
+    c1_msg = next(m for m in pruned if m.get("tool_call_id") == "c1")
+    assert json.loads(c1_msg["content"])["compacted"] is True
+    # Round 2 (c2) is older than recent 2 rounds (rounds 3 and 4).
+    c2_msg = next(m for m in pruned if m.get("tool_call_id") == "c2")
+    assert json.loads(c2_msg["content"])["compacted"] is True
+    # Round 3 (c3) is within recent 2 rounds and not superseded.
+    c3_msg = next(m for m in pruned if m.get("tool_call_id") == "c3")
+    assert c3_msg["content"] == big_a2
+    # Round 4 (c4) is already small (< threshold) so kept as-is.
+    c4_msg = next(m for m in pruned if m.get("tool_call_id") == "c4")
+    assert "directories" in c4_msg["content"]
+
+
+def test_run_prunes_messages_before_sending_to_cli(monkeypatch):
+    seen_lengths = []
+    step_num = {"n": 0}
+
+    def fake_completion(target, messages, catalog, check, **kwargs):
+        seen_lengths.append(len(json.dumps(messages, ensure_ascii=False)))
+        step_num["n"] += 1
+        n = step_num["n"]
+        if n <= 3:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": f"call_{n}", "type": "function",
+                                "function": {"name": "read_pc_file", "arguments": json.dumps({"path": f"C:/f{n}.txt"})}}],
+            }, {}
+        return {"role": "assistant", "content": "完了"}, {}
+
+    monkeypatch.setattr(coding_agents.antigravity_cli_brain, "completion", fake_completion)
+    reply = coding_agents.run(
+        "antigravity_cli", {"model": "gemini-test"}, "調査",
+        lambda name, args: {"content": "X" * 5000},
+        lambda: None, lambda *a: None,
+        catalog=coding_agents.PC_CATALOG, instructions=coding_agents.PC_INSTRUCTIONS,
+    )
+    assert reply == "完了"
+    # Step 4 has 3 prior tool calls; call_1 was pruned so payload stays well below 3 * 5000.
+    assert seen_lengths[-1] < 13000

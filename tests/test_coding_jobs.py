@@ -869,3 +869,193 @@ def test_update_queued_job_goal_api_and_conflicts(client, repository, developmen
     jobs.cancel(j2)
     cancelled_res = client.patch(f"/api/coding/jobs/{j2}", json={"goal": "取消後は変更不可"})
     assert cancelled_res.status_code == 409
+
+
+def test_pc_action_context_compacts_older_commands_and_bounds_output():
+    job = {
+        "actions": [
+            {"operation": "command", "status": "applied", "parameters": {"argv": ["echo", f"cmd{i}"]},
+             "result": {"returncode": 0, "stdout": f"OUT{i}_" + ("x" * 9000), "stderr": ""}}
+            for i in range(4)
+        ]
+    }
+    text = jobs._pc_action_context(job)
+    # Older 2 actions (0, 1) are summarized on one line without stdout body.
+    assert "cmd0 (stdout=" in text
+    assert "cmd1 (stdout=" in text
+    assert "OUT0_" not in text
+    assert "OUT1_" not in text
+    # Recent 2 actions (2, 3) retain clipped stdout.
+    assert "OUT2_" in text
+    assert "OUT3_" in text
+    assert "中略" in text
+
+
+def test_slice_read_content_and_read_pc_file_line_range(tmp_path, monkeypatch):
+    sample = "line1\nline2\nline3\nline4\n"
+    sliced = jobs._slice_read_content(sample, start_line=2, end_line=3)
+    assert sliced == {
+        "content": "line2\nline3\n",
+        "start_line": 2,
+        "end_line": 3,
+        "total_lines": 4,
+        "truncated": True,
+    }
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    target = workspace / "notes.txt"
+    target.write_bytes(sample.encode("utf-8"))
+    monkeypatch.setattr(jobs, "event", lambda *a, **kw: None)
+    invoke = jobs.toolbox(
+        {"id": "j1", "workspace": str(workspace), "mode": "pc", "repository": ""},
+        lambda: None,
+        coding_agents.PC_CATALOG,
+    )
+    res = invoke("read_file", {"path": "notes.txt", "start_line": 2, "end_line": 3})
+    assert res["content"] == "line2\nline3\n"
+    assert res["total_lines"] == 4
+    import hashlib
+    assert res["sha256"] == hashlib.sha256(sample.encode("utf-8")).hexdigest()
+
+
+def test_external_agent_job_uses_native_push_pr_note(repository, development_quota, monkeypatch):
+    seen = {}
+
+    def fake_run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=(), note=coding_agents.GIT_NATIVE_NOTE):
+        seen["note"] = note
+        seen["goal"] = goal
+        return "PR作成まで完了しました。"
+
+    monkeypatch.setattr(coding_agents, "run_git", fake_run_git)
+    job = jobs.create_development(
+        "agent-pr-1",
+        str(repository),
+        "外部AIからの開発依頼でもPRまで通す",
+        "codex_sol",
+        direct=True,
+        agent_job=True,
+    )
+    assert job["selection"].get("agent_job") is True
+    assert jobs.pump()
+    assert seen["note"] == coding_agents.GIT_NATIVE_NOTE
+    assert "pushしてPRを作成" in seen["note"]
+
+
+def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, development_quota, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings.update({"coding_roots": [str(repo)]})
+    monkeypatch.setattr(jobs.shutil, "which", lambda name: "gh" if name == "gh" else None)
+    monkeypatch.setattr(jobs, "_has_github_origin", lambda workspace: True)
+
+    def fake_gh_detect(workspace, *args, **kwargs):
+        if args[:2] == ("pr", "view"):
+            return json.dumps({
+                "number": 42,
+                "url": "https://github.com/Soso2e/PETIT/pull/42",
+                "state": "OPEN",
+                "headRefName": "feat/test",
+                "baseRefName": "main",
+                "isDraft": False,
+            })
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    monkeypatch.setattr(jobs, "_gh", fake_gh_detect)
+    pr = jobs.detect_open_pr(repo, "")
+    assert pr == {
+        "number": 42,
+        "url": "https://github.com/Soso2e/PETIT/pull/42",
+        "state": "OPEN",
+        "head_ref": "feat/test",
+        "base_ref": "main",
+        "is_draft": False,
+        "merge_ready": True,
+    }
+
+    job = jobs.create_development("ci-merge-1", str(repo), "Fix something", direct=True)
+    job_id = job["id"]
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET workspace=?, branch='feat/test' WHERE id=?", (str(repo), job_id))
+    jobs.finish(job_id, "ready_for_review", summary="PR created", checks={"ok": True, "tests": "not_verified", "pr": pr})
+    loaded = jobs.get(job_id)
+    assert loaded["merge_ready"] is True
+    assert loaded["pr"]["number"] == 42
+
+    calls = []
+    checks_reads = iter([
+        json.dumps([{"name": "ci", "state": "IN_PROGRESS", "bucket": "pending"}]),
+        json.dumps([{"name": "ci", "state": "SUCCESS", "bucket": "pass"}]),
+    ])
+
+    def fake_gh_merge(workspace, *args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "url": pr["url"]})
+        if args[:2] == ("pr", "checks"):
+            return next(checks_reads)
+        if args[:2] == ("pr", "merge"):
+            return "Merged"
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    monkeypatch.setattr(jobs, "_gh", fake_gh_merge)
+    monkeypatch.setattr(jobs, "CI_MERGE_POLL_SECONDS", 0.01)
+
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET status='merging' WHERE id=?", (job_id,))
+    jobs._run_merge_after_ci(job_id)
+
+    final = jobs.get(job_id)
+    assert final["status"] == "completed"
+    assert final["status"] != "ready_for_review"
+    assert final["merge_ready"] is False
+    assert final["pr"]["state"] == "MERGED"
+    assert any(c[:3] == ("pr", "merge", "42") for c in calls)
+    with db.get_connection() as connection:
+        merged_notice = connection.execute(
+            "SELECT category, title, body FROM notification_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert merged_notice is not None
+    assert merged_notice["category"] == "development"
+    assert merged_notice["title"] == "開発ジョブ: マージしました"
+
+
+def test_ci_merge_restores_review_on_ci_failure_and_rejects_without_pr(isolated, development_quota, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings.update({"coding_roots": [str(repo)]})
+
+    no_pr_job = jobs.create_development("ci-merge-no-pr", str(repo), "No PR", direct=True)
+    jobs.finish(no_pr_job["id"], "ready_for_review", summary="Local only", checks={"ok": True, "tests": "not_verified"})
+    with pytest.raises(jobs.JobConflictError):
+        jobs.start_merge_after_ci(no_pr_job["id"])
+
+    pr = {"number": 43, "url": "https://github.com/Soso2e/PETIT/pull/43", "state": "OPEN", "head_ref": "feat/fail", "base_ref": "main", "is_draft": False, "merge_ready": True}
+    fail_job = jobs.create_development("ci-merge-fail", str(repo), "Failing CI", direct=True)
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET workspace=?, branch='feat/fail' WHERE id=?", (str(repo), fail_job["id"]))
+    jobs.finish(fail_job["id"], "ready_for_review", summary="PR created", checks={"ok": True, "tests": "not_verified", "pr": pr})
+
+    def fake_gh_fail(workspace, *args, **kwargs):
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "url": pr["url"]})
+        if args[:2] == ("pr", "checks"):
+            return json.dumps([{"name": "pytest", "state": "FAILURE", "bucket": "fail"}])
+        raise AssertionError(f"merge must not be called on CI failure: {args}")
+
+    monkeypatch.setattr(jobs, "_gh", fake_gh_fail)
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET status='merging' WHERE id=?", (fail_job["id"],))
+    jobs._run_merge_after_ci(fail_job["id"])
+
+    restored = jobs.get(fail_job["id"])
+    assert restored["status"] == "ready_for_review"
+    assert "pytest" in (restored["error"] or "")
+    assert restored["merge_ready"] is True
+    with db.get_connection() as connection:
+        failed_notice = connection.execute(
+            "SELECT category, title, body FROM notification_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert failed_notice is not None
+    assert failed_notice["category"] == "development"
+    assert failed_notice["title"] == "開発ジョブ: CI失敗のためマージできませんでした"
+    assert "pytest" in failed_notice["body"]

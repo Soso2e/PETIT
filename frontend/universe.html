@@ -88,6 +88,20 @@
             <div><span>タスク</span><strong id="today-task-count">—</strong><small>件に取り組んだ</small></div>
             <div><span>最長セッション</span><strong id="today-longest">—</strong><small>休憩を除く作業時間</small></div>
           </section>
+          <section class="stats-card stats-card--develop" aria-labelledby="stats-develop-title">
+            <div class="stats-card-head">
+              <div><h2 id="stats-develop-title">今日の開発</h2><p>Develop・チャットから送信した開発ジョブ</p></div>
+              <span>日本時間（JST）</span>
+            </div>
+            <div class="dashboard-activity-metrics stats-develop-metrics">
+              <div class="dashboard-activity-metric"><span>送信ジョブ</span><strong id="today-develop-jobs">—</strong><small id="today-develop-jobs-meta"></small></div>
+              <div class="dashboard-activity-metric"><span>開発した時間</span><strong id="today-develop-duration">—</strong><small>ジョブ実行時間の合計</small></div>
+              <div class="dashboard-activity-metric"><span>対象リポジトリ</span><strong id="today-develop-repos-count">—</strong><small>開発を行ったリポジトリ</small></div>
+            </div>
+            <p id="stats-develop-state" class="stats-load-state" role="status"></p>
+            <div id="today-develop-repos" class="stats-task-chart"></div>
+            <p class="stats-note">作業セッションの計測時間とは別に、開発ジョブの送信数と実行時間を集計しています。</p>
+          </section>
           <section class="stats-card stats-card--activity" aria-labelledby="dashboard-activity-title">
             <div class="stats-card-head">
               <div><h2 id="dashboard-activity-title">90日間の活動カレンダー</h2><p>記録済みの作業時間。日付を選ぶとその日の詳細を表示します。</p></div>
