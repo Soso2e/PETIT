@@ -587,6 +587,9 @@
   flex-wrap: wrap;
 }
 .development-review-bar > div { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.development-review-bar .development-review-actions { flex-direction: row; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.development-pr-link { font-size: .84rem; color: var(--ui-accent, var(--accent, #8eaef9)); text-decoration: none; align-self: flex-start; }
+.development-pr-link:hover { text-decoration: underline; }
 .development-review-bar span { font-size: .84rem; color: var(--ui-muted, #a8b2c4); }
 .development-review-notice { margin: 0; font-size: .84rem; color: var(--ui-danger, #c77b7f); }
 .development-review-notice:empty { display: none; }

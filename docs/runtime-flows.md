@@ -168,7 +168,7 @@ flowchart TD
     Git --> Executor{実行方式}
     Executor --> Native[Codex / Antigravity / Claude Codeがリポジトリで直接調査・編集・検査・commit]
     Native -.-> RemoteGit[変更完了後にpushとPR作成を案内 / mergeは依頼時のみ]
-    Native -->|自然文の終了応答| Check{Core静的検査<br/>通常のGit改行設定で差分を検査}
+    Native -->|自然文の終了応答| Check{Core静的検査<br/>通常のGit改行設定で差分を検査<br/>オープンPRがあれば merge_ready を記録}
     Native -->|失敗した場合は差分を保持| Error
     Native -.-> Progress
     Native -.-> Session[(coding_job_sessions にCLIのセッションIDを保存)]
@@ -183,6 +183,9 @@ flowchart TD
     Effect -->|ファイル操作または実行失敗| Review
     PC -->|承認対象なし| Review
     Review -->|利用者のレビュー| Completed[completed]
+    Review -->|merge_ready かつ CI確認後マージ| Merging[merging / gh でCI確認後にPRマージ]
+    Merging -->|マージ成功| Completed
+    Merging -->|CI失敗またはマージ失敗| Review
     Run -->|再起動| Interrupted[interrupted / 作業場所のHEADを記録]
     Review -.-> Notice[通知 development / 初期OFF・文面に依頼内容なし・該当スレッドへのリンク]
     FailedChecks -.-> Notice
@@ -487,10 +490,11 @@ flowchart LR
     Signature -->|変化あり| Render[状態・実行CLI・実行過程・結果・静的チェックを再描画]
     Signature -->|変化なし| Keep[DOM維持]
     Render --> Review{ready_for_review?}
-    Review -->|はい| Bar[折りたたみの外にレビュー完了ボタンと変更ファイル一覧]
+    Review -->|はい| Bar[折りたたみの外にレビュー完了・merge_ready時はCI確認後マージボタンと変更ファイル一覧]
     Bar --> Diff[GET /api/coding/jobs/:id/diff / entries: パス・状態・+/-行数・差分]
     Diff --> Open[ファイル行のクリックでそのファイルの差分を開く]
     Bar -->|レビュー完了| Complete[POST /complete → Islandを再取得]
+    Bar -->|CI確認後マージ| Merge[POST /merge → merging → CI確認・マージ成功で completed]
 ```
 
 承認・取消APIは不変。差分APIは従来の `files`・`diff`・`truncated` に加えてファイルごとの `entries` を返す。完了後の実行過程は保存済みイベント（`cli_tool` を含む）から表示する。PC全体モードでも `list_pc_dir` による安全なフォルダ一覧取得と、思考・ツール実行・途中応答の要約表示（ファイル本文や生JSONは除外）を行う。Claude CodeのProvider名を正しく表示し、実行完了の証拠と静的チェック・実機確認を混同しない。
