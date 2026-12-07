@@ -390,7 +390,7 @@ def create(request_id, repository, goal, provider, *, approved=False, task_id=No
             # option record); run_job reads it from there.
             selection["research"] = True
         if agent_job:
-            # External agent jobs must not push or open PRs (#614).
+            # Record external-agent origin on the job selection.
             selection["agent_job"] = True
         if thread_id or research:
             connection.execute("INSERT INTO coding_job_routes VALUES(?,?,?,?,?)",
@@ -471,7 +471,7 @@ def create_development(request_id, repository, goal, model_key="auto", effort=No
         preferred_model_key=preferred_model_key if model_key == "auto" else None,
     )
     if agent_job:
-        # External agent jobs must not push or open PRs (#614).
+        # Record external-agent origin on the job selection.
         selection["agent_job"] = True
     job_id, now = uuid4().hex, db.now_iso()
     status = "queued" if direct else "proposed"
@@ -1391,12 +1391,6 @@ def run_job(job_id):
         extra_dirs = valid_extra_paths(str(root)) if root else []
         if modern and not pc:
             resume = continued["session_id"] if continued else None
-            # External agent jobs commit locally only; they must not push or
-            # open PRs (the owner reviews the diff in the Develop tab). Use a
-            # different note so the CLI instruction matches the design (#614).
-            git_note = (coding_agents.GIT_AGENT_NOTE
-                        if (job.get("selection") or {}).get("agent_job")
-                        else coding_agents.GIT_NATIVE_NOTE)
 
             def native(session):
                 if session:
@@ -1408,7 +1402,7 @@ def run_job(job_id):
                         development_context(job, continued, bool(session), extra_dirs=extra_dirs),
                         workspace, check, progress, resume=session,
                         on_session=lambda value: remember_session(job_id, value),
-                        note=git_note, **extra_kw)
+                        **extra_kw)
 
             try:
                 summary = native(resume)

@@ -114,7 +114,7 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
     }
 
 
-@tool(name="delegate_coding_task", description="明示された開発依頼を指定のCLI（codex / antigravity_cli / claude_code）の開発ジョブへ渡す。開発モードは登録リポジトリを作業場所として現在のブランチで編集・ローカルcommitし、進捗と差分は開発タスク画面で確認する。Push/PR/merge はしない。research=true の場合は調査専用（隔離クローン・読み取り専用・ブランチなし）になり、結果の要約だけを回収する。既存の開発スレッドの続きにする場合だけ dev_thread_id を指定する。",
+@tool(name="delegate_coding_task", description="明示された開発依頼を指定のCLI（codex / antigravity_cli / claude_code）の開発ジョブへ渡す。開発モードは登録リポジトリを作業場所として現在のブランチで編集・commitし、変更を伴う作業はpushしてPRを作成する（mergeは依頼時のみ）。進捗と差分は開発タスク画面で確認する。research=true の場合は調査専用（隔離クローン・読み取り専用・ブランチなし）になり、結果の要約だけを回収する。既存の開発スレッドの続きにする場合だけ dev_thread_id を指定する。",
       parameters={"type": "object", "properties": {"repository": {"type": "string"}, "goal": {"type": "string"},
           "provider": {"type": "string", "enum": ["codex", "antigravity_cli", "claude_code"]}, "base_commit": {"type": "string"}, "task_id": {"type": "integer"}, "project_id": {"type": "string"},
           "research": {"type": "boolean", "description": "調査専用モード（読み取り専用・ブランチなし・結果のみ回収）にする場合は true。既定は開発モード。"},

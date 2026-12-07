@@ -914,6 +914,29 @@ def test_slice_read_content_and_read_pc_file_line_range(tmp_path, monkeypatch):
     assert res["sha256"] == hashlib.sha256(sample.encode("utf-8")).hexdigest()
 
 
+def test_external_agent_job_uses_native_push_pr_note(repository, development_quota, monkeypatch):
+    seen = {}
+
+    def fake_run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=(), note=coding_agents.GIT_NATIVE_NOTE):
+        seen["note"] = note
+        seen["goal"] = goal
+        return "PR作成まで完了しました。"
+
+    monkeypatch.setattr(coding_agents, "run_git", fake_run_git)
+    job = jobs.create_development(
+        "agent-pr-1",
+        str(repository),
+        "外部AIからの開発依頼でもPRまで通す",
+        "codex_sol",
+        direct=True,
+        agent_job=True,
+    )
+    assert job["selection"].get("agent_job") is True
+    assert jobs.pump()
+    assert seen["note"] == coding_agents.GIT_NATIVE_NOTE
+    assert "pushしてPRを作成" in seen["note"]
+
+
 def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, development_quota, tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
