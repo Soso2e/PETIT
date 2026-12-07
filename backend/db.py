@@ -228,6 +228,65 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     expires_at  REAL NOT NULL,
     created_at  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS task_candidates (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_type          TEXT NOT NULL,
+    source_ref           TEXT NOT NULL,
+    title                TEXT NOT NULL,
+    description          TEXT,
+    priority             INTEGER NOT NULL DEFAULT 50,
+    estimated_minutes    INTEGER,
+    dependencies_json    TEXT NOT NULL DEFAULT '[]',
+    completion_criteria  TEXT,
+    freshness_at         TEXT NOT NULL,
+    dismissed            INTEGER NOT NULL DEFAULT 0,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_candidates_source ON task_candidates(source_type, source_ref);
+
+CREATE TABLE IF NOT EXISTS candidate_fitness (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id     INTEGER NOT NULL REFERENCES task_candidates(id),
+    provider         TEXT NOT NULL,
+    fitness_score    REAL,
+    success_rate     REAL,
+    quota_known      INTEGER NOT NULL DEFAULT 0,
+    quota_remaining  REAL,
+    notes            TEXT,
+    evaluated_at     TEXT NOT NULL,
+    UNIQUE(candidate_id, provider)
+);
+
+CREATE TABLE IF NOT EXISTS candidate_decisions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id   INTEGER NOT NULL REFERENCES task_candidates(id),
+    decision       TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    budget_minutes INTEGER,
+    decided_at     TEXT NOT NULL,
+    job_id         TEXT,
+    decided_by     TEXT NOT NULL DEFAULT 'shadow'
+);
+CREATE INDEX IF NOT EXISTS idx_candidate_decisions_candidate ON candidate_decisions(candidate_id, decided_at);
+
+CREATE TABLE IF NOT EXISTS candidate_outcomes (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id       INTEGER NOT NULL REFERENCES task_candidates(id),
+    job_id             TEXT NOT NULL,
+    provider           TEXT NOT NULL,
+    actual_minutes     INTEGER,
+    prompt_tokens      INTEGER,
+    completion_tokens  INTEGER,
+    test_passed        INTEGER,
+    diff_lines         INTEGER,
+    has_artifacts      INTEGER NOT NULL DEFAULT 0,
+    purpose_achieved   INTEGER,
+    rework_required    INTEGER NOT NULL DEFAULT 0,
+    notes              TEXT,
+    recorded_at        TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS discord_admins (

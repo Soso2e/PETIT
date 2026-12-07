@@ -72,6 +72,8 @@ body .stats-week-column[aria-pressed="true"] { border-color: var(--ui-line-stron
 body .stats-week-column:focus-visible { outline: 2px solid var(--ui-focus); }
 body .stats-now[hidden] { display: none; }
 .stats-card--reflection { grid-column: 1 / -1; }
+.stats-develop-metrics { margin-bottom: 16px; }
+.stats-develop-metrics .dashboard-activity-metric > small { display: block; margin-top: 4px; font-size: 11px; color: var(--ui-muted); min-height: 1.3em; }
 #stats-reflection-form { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
 #stats-reflection-form label, #stats-reflection-note, #stats-reflection-state { width: 100%; }
 #stats-reflection-note { resize: vertical; min-height: 100px; padding: 12px; background: var(--ui-bg-2); color: var(--ui-text); border: 1px solid var(--ui-line-strong); border-radius: 10px; font: inherit; font-size: 14px; line-height: 1.6; }

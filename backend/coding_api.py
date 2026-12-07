@@ -197,6 +197,12 @@ def activity(limit: int = 30):
     return jobs.activity_summary(limit)
 
 
+@router.get("/stats/day")
+def day_stats(date: str | None = None):
+    """Return daily submitted coding job count and execution time (JST)."""
+    return call(development_threads.day_stats, date)
+
+
 @router.get("/workspaces")
 def workspaces():
     return {"repositories": call(development_threads.repositories)}

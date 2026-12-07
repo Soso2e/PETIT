@@ -5,7 +5,7 @@ coding_jobs tables. Legacy/unbound jobs are not silently assigned to a thread.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date as CalendarDate, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,6 +13,11 @@ from . import coding_jobs, conversation_store, db
 
 RETENTION_DAYS = 30
 TRIAGE_STATUSES = ("active", "completed", "review_later")
+JST = timezone(timedelta(hours=9))
+_COMPLETED_JOB_STATUSES = {"completed", "ready_for_review"}
+_ACTIVE_JOB_STATUSES = {"running", "queued", "waiting_approval"}
+_FAILED_JOB_STATUSES = {"failed", "checks_failed", "interrupted"}
+_END_EVENT_KINDS = set(coding_jobs.TERMINAL) | {"waiting_approval"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS coding_develop_threads (
@@ -326,11 +331,160 @@ def detail(thread_id):
     return owner
 
 
+def _resolve_jst_day(day_str: str | None, *, now: datetime | None = None) -> tuple[CalendarDate, datetime]:
+    current = (now or datetime.now(JST)).astimezone(JST)
+    if not day_str:
+        target = current.date()
+    else:
+        try:
+            target = CalendarDate.fromisoformat(day_str.strip())
+        except ValueError as exc:
+            raise ValueError("日付は YYYY-MM-DD 形式で指定してください。") from exc
+    return target, current
+
+
+def _job_run_interval(
+    row: dict,
+    events: list[tuple[str, datetime]],
+    now_utc: datetime,
+) -> tuple[datetime, datetime] | None:
+    """Return the active execution interval (UTC) for one coding job."""
+    start_dt: datetime | None = None
+    end_dt: datetime | None = None
+    for kind, ts in events:
+        if kind == "running" and start_dt is None:
+            start_dt = ts
+        elif kind in _END_EVENT_KINDS and start_dt is not None:
+            end_dt = ts
+    status = row["status"]
+    if start_dt is None:
+        if status in coding_jobs.TERMINAL and status != "cancelled":
+            start_dt = _parse_iso(row["created_at"])
+            end_dt = _parse_iso(row["updated_at"])
+        else:
+            return None
+    if status == "running":
+        end_dt = now_utc
+    elif end_dt is None:
+        end_dt = _parse_iso(row["updated_at"]) or start_dt
+    if start_dt is None or end_dt is None or end_dt <= start_dt:
+        return None
+    return start_dt, end_dt
+
+
+def _collect_day_stats(
+    connection,
+    day_str: str | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """Aggregate submitted coding jobs and execution time for one JST calendar day."""
+    target_day, current_jst = _resolve_jst_day(day_str, now=now)
+    day_start_jst = datetime(target_day.year, target_day.month, target_day.day, tzinfo=JST)
+    day_end_jst = day_start_jst + timedelta(days=1)
+    day_start_utc = day_start_jst.astimezone(timezone.utc)
+    day_end_utc = day_end_jst.astimezone(timezone.utc)
+    now_utc = current_jst.astimezone(timezone.utc)
+
+    # Fetch jobs updated on or after day_start (minus buffer for timezone offsets)
+    cutoff_iso = (day_start_utc - timedelta(days=2)).isoformat()
+    rows = connection.execute(
+        "SELECT id, repository, status, created_at, updated_at FROM coding_jobs "
+        "WHERE status NOT IN ('proposed', 'cancelled') AND updated_at >= ?",
+        (cutoff_iso,),
+    ).fetchall()
+
+    candidate_ids = [row["id"] for row in rows]
+    events_by_job: dict[str, list[tuple[str, datetime]]] = {}
+    if candidate_ids:
+        placeholders = ",".join("?" for _ in candidate_ids)
+        event_rows = connection.execute(
+            f"SELECT job_id, kind, created_at FROM coding_job_events "
+            f"WHERE job_id IN ({placeholders}) ORDER BY seq ASC",
+            candidate_ids,
+        ).fetchall()
+        for ev in event_rows:
+            ts = _parse_iso(ev["created_at"])
+            if ts is not None:
+                events_by_job.setdefault(ev["job_id"], []).append((ev["kind"], ts))
+
+    job_count = 0
+    completed_count = 0
+    running_count = 0
+    failed_count = 0
+    total_seconds = 0
+    by_repo: dict[str, dict] = {}
+
+    def repo_entry(repo_path: str) -> dict:
+        key = repo_path or ""
+        if key not in by_repo:
+            by_repo[key] = {
+                "repository": key,
+                "name": Path(key).name if key else "プロジェクトなし",
+                "job_count": 0,
+                "total_seconds": 0,
+            }
+        return by_repo[key]
+
+    for row in rows:
+        created_dt = _parse_iso(row["created_at"])
+        created_today = created_dt is not None and day_start_utc <= created_dt < day_end_utc
+
+        interval = _job_run_interval(row, events_by_job.get(row["id"], []), now_utc)
+        overlap_seconds = 0
+        if interval is not None:
+            s_dt, e_dt = interval
+            overlap = min(e_dt, day_end_utc) - max(s_dt, day_start_utc)
+            if overlap.total_seconds() > 0:
+                overlap_seconds = int(overlap.total_seconds())
+
+        if not created_today and overlap_seconds <= 0:
+            continue
+
+        entry = repo_entry(row["repository"] or "")
+        if created_today:
+            job_count += 1
+            entry["job_count"] += 1
+            status = row["status"]
+            if status in _COMPLETED_JOB_STATUSES:
+                completed_count += 1
+            elif status in _ACTIVE_JOB_STATUSES:
+                running_count += 1
+            elif status in _FAILED_JOB_STATUSES:
+                failed_count += 1
+        if overlap_seconds > 0:
+            total_seconds += overlap_seconds
+            entry["total_seconds"] += overlap_seconds
+
+    repos_sorted = sorted(
+        by_repo.values(),
+        key=lambda item: (-item["job_count"], -item["total_seconds"], item["name"]),
+    )
+    return {
+        "date": target_day.isoformat(),
+        "job_count": job_count,
+        "completed_count": completed_count,
+        "running_count": running_count,
+        "failed_count": failed_count,
+        "total_seconds": total_seconds,
+        "repositories": repos_sorted,
+    }
+
+
+def day_stats(day_str: str | None = None, *, now: datetime | None = None) -> dict:
+    """Return daily coding job count, total execution seconds, and per-repository breakdown."""
+    ensure_schema()
+    with db.get_connection() as connection:
+        return _collect_day_stats(connection, day_str, now=now)
+
+
 def repositories():
     """Observed local Git HEAD plus last coding result, not an AI-invented status."""
     ensure_schema()
     roots = coding_jobs.roots()
     with db.get_connection() as connection:
+        today = _collect_day_stats(connection)
+        repo_today = {item["repository"]: item for item in today["repositories"]}
         for root in roots:
             path = root["path"]
             root["branch"] = None
@@ -350,5 +504,8 @@ def repositories():
             root["thread_count"] = connection.execute(
                 "SELECT COUNT(*) FROM coding_develop_threads WHERE repository=? AND archived_at IS NULL AND deleted_at IS NULL", (path,)
             ).fetchone()[0]
+            today_item = repo_today.get(path)
+            root["today_job_count"] = today_item["job_count"] if today_item else 0
+            root["today_duration_seconds"] = today_item["total_seconds"] if today_item else 0
             root["observed_at"] = db.now_iso()
     return roots
