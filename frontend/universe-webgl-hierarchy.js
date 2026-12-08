@@ -92,8 +92,9 @@
   const createParentNode = (root, original, taskId, childCount) => {
     const button = document.createElement("button");
     button.type = "button";
+    button.className = "univ-task-planet";
     const priority = applyTaskMetadata(button, root, original);
-    button.className = `univ-task-planet univ-task-planet--${priority}`;
+    button.classList.add(`univ-task-planet--${priority}`);
     button.setAttribute("aria-label", `${text(root.title, "親タスク")}へFocus`);
     button.setAttribute("aria-pressed", "false");
     bindAction(button, original, taskId);
@@ -107,8 +108,9 @@
   const createChildNode = (task, original, taskId) => {
     const button = document.createElement("button");
     button.type = "button";
+    button.className = "universe-task univ-satellite";
     const priority = applyTaskMetadata(button, task, original);
-    button.className = `universe-task univ-satellite universe-task--${priority}`;
+    button.classList.add(`universe-task--${priority}`);
     button.setAttribute("aria-label", `${text(task.title, "子タスク")}へFocus`);
     button.setAttribute("aria-pressed", "false");
     bindAction(button, original, taskId);

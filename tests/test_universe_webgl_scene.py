@@ -272,6 +272,7 @@ const makeElement = (tag) => ({{
   listeners: {{}},
   isConnected: true,
   className: "",
+  classList: {{ add() {{}} }},
   textContent: "",
   hidden: false,
   setAttribute(k, v) {{ this.attributes[k] = String(v); }},
