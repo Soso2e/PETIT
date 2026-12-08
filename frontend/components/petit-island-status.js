@@ -33,7 +33,9 @@
   let island = null;
   let pollTimer = null;
   let tickTimer = null;
+  let noticeTimer = null;
   let fetching = false;
+  const NOTICE_CHAIN_DELAY_MS = 7000;
 
   // "完了しました" is a one-time notice: once the user has gone to Develop for a job, it stays dismissed.
   const SEEN_KEY = 'petit-island-seen-reviews';
@@ -115,6 +117,14 @@
     return { text: `${label}${suffix}`, options: { emotion: 'worried', action: 'shake' } };
   };
 
+  const scheduleNextMascotNotice = () => {
+    if (noticeTimer) return;
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      announceMascotNotices();
+    }, NOTICE_CHAIN_DELAY_MS);
+  };
+
   const announceMascotNotices = () => {
     const mascotWeb = window.PetitMascotWeb;
     if (!mascotWeb?.notify) return;
@@ -130,22 +140,29 @@
     if (!unseenJobs.length && !unseenNotifs.length) return;
 
     let spoken = false;
+    let hasRemaining = false;
     if (unseenJobs.length) {
       const targetJob = unseenJobs.find((j) => j.status === 'waiting_approval') || unseenJobs[0];
       const { text, options } = formatJobNotice(targetJob);
       spoken = Boolean(mascotWeb.notify(text, options));
+      if (spoken) {
+        announcedNotices.add(`j:${targetJob.id}:${targetJob.status}`);
+        hasRemaining = unseenJobs.length > 1 || unseenNotifs.length > 0;
+      }
     } else {
       const latest = unseenNotifs[0];
       const baseText = formatNotificationNotice(latest);
       const extra = unseenNotifs.length > 1 ? ` ほか${unseenNotifs.length - 1}件` : '';
       const options = notificationMascotOptions(latest);
       spoken = Boolean(options ? mascotWeb.notify(`${baseText}${extra}`, options) : mascotWeb.notify(`${baseText}${extra}`));
+      if (spoken) {
+        for (const item of unseenNotifs) announcedNotices.add(`n:${item.id}`);
+      }
     }
     if (!spoken) return;
 
-    for (const job of unseenJobs) announcedNotices.add(`j:${job.id}:${job.status}`);
-    for (const item of unseenNotifs) announcedNotices.add(`n:${item.id}`);
     saveIdSet(ANNOUNCED_KEY, announcedNotices);
+    if (hasRemaining) scheduleNextMascotNotice();
   };
 
   const formatElapsed = (session) => {
@@ -384,6 +401,8 @@
     destroy() {
       if (pollTimer) clearInterval(pollTimer);
       if (tickTimer) clearInterval(tickTimer);
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = null;
       document.removeEventListener('petit:mascot', onMascotSignal);
       window.removeEventListener('petit:area-change', onAreaChange);
       window.removeEventListener('petit:mascot-web-ready', announceMascotNotices);
