@@ -14,6 +14,23 @@
   const isDone = (task) => DONE_STATUSES.has(text(task?.status, "Ready").toLowerCase());
   const isRoot = (task) => task?.hierarchy_role === "root"
     || (!task?.parent_task_id && !task?.parent_external_id);
+  const priorityOf = (task) => {
+    const value = text(task?.priority).toLowerCase();
+    if (value === "high") return "high";
+    if (value === "low") return "low";
+    return "mid";
+  };
+  const dueStateOf = (task) => {
+    const due = String(task?.due_date || "").slice(0, 10);
+    if (!due) return "";
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+    const gap = (Date.parse(`${due}T00:00:00+09:00`) - Date.parse(`${today}T00:00:00+09:00`)) / 86400000;
+    if (Number.isNaN(gap)) return "";
+    if (gap < 0) return "overdue";
+    if (gap <= 3) return "near-3";
+    if (gap <= 7) return "near-7";
+    return "far";
+  };
 
   const ensureActionBridge = () => {
     if (actionBridge?.isConnected) return actionBridge;
@@ -55,6 +72,14 @@
     return headingWrap;
   };
 
+  const applyTaskMetadata = (node, task, original) => {
+    const priority = task?.priority ? priorityOf(task) : text(original?.dataset?.priority, priorityOf(task));
+    node.dataset.priority = priority;
+    const dueState = dueStateOf(task) || text(original?.dataset?.dueState);
+    if (dueState) node.dataset.dueState = dueState;
+    return priority;
+  };
+
   const bindAction = (clone, original, taskId) => {
     clone.dataset.taskId = taskId;
     clone.addEventListener("click", (event) => {
@@ -67,7 +92,8 @@
   const createParentNode = (root, original, taskId, childCount) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "univ-task-planet";
+    const priority = applyTaskMetadata(button, root, original);
+    button.className = `univ-task-planet univ-task-planet--${priority}`;
     button.setAttribute("aria-label", `${text(root.title, "親タスク")}へFocus`);
     button.setAttribute("aria-pressed", "false");
     bindAction(button, original, taskId);
@@ -81,7 +107,8 @@
   const createChildNode = (task, original, taskId) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "universe-task univ-satellite";
+    const priority = applyTaskMetadata(button, task, original);
+    button.className = `universe-task univ-satellite universe-task--${priority}`;
     button.setAttribute("aria-label", `${text(task.title, "子タスク")}へFocus`);
     button.setAttribute("aria-pressed", "false");
     bindAction(button, original, taskId);
