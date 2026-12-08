@@ -373,6 +373,20 @@ test('petit-island-status prioritizes ephemeral chat/voice, coding jobs, notific
   assert.equal(mascotNotices.at(-1).options?.emotion, 'worried');
   assert.match(mascotNotices.at(-1).text, /CI失敗のためマージできませんでした/);
 
+  // A concurrent unseen job notice must not swallow an unseen merge notification.
+  mockFetchData['/api/coding/activity?limit=10'] = {
+    jobs: [{ id: 'job9', status: 'failed', summary: '別タスク', updated_at: now }],
+  };
+  mockFetchData['/api/notifications/events?state=unread&limit=10'].events = [
+    { id: 8, category: 'development', title: '開発ジョブ: マージしました', body: 'PRをマージして完了しました。', created_at: now },
+  ];
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.match(mascotNotices.at(-1).text, /開発が失敗しました/);
+  ctx.window.PetitIslandStatus.acknowledgeReviews(['job9']);
+  await ctx.window.PetitIslandStatus.refresh();
+  assert.equal(mascotNotices.at(-1).options?.emotion, 'joy');
+  assert.match(mascotNotices.at(-1).text, /^開発ジョブ: マージしました:/);
+
   ctx.window.PetitIslandStatus.destroy();
 });
 

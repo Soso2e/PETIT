@@ -161,6 +161,7 @@
         streamCtrl?.finish();
         if (replyBox) replyBox.classList.remove("is-streaming-status");
         closeProgress(element);
+        notifyIsland();
         void refresh();
         return true;
       }
