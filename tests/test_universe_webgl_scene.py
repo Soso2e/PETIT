@@ -1,4 +1,6 @@
 from pathlib import Path
+import shutil
+import subprocess
 import unittest
 
 
@@ -245,6 +247,124 @@ class UniverseWebglSceneTests(unittest.TestCase):
         self.assertNotIn('.univ-webgl-label[data-due-state=', scene_css)
         self.assertNotIn('.constellation-card__heading strong { color:', space_css)
         self.assertNotIn('.universe-task__title { color:', space_css)
+
+    def test_hierarchy_normalization_preserves_due_state_and_priority(self) -> None:
+        """WebGL階層正規化がタスクのdueStateとpriorityをDOMノードへ引き継ぐことを検証する。"""
+        hierarchy_path = FRONTEND / "universe-webgl-hierarchy.js"
+        source = hierarchy_path.read_text(encoding="utf-8")
+        self.assertIn("applyTaskMetadata", source)
+        self.assertIn("node.dataset.priority = priority", source)
+        self.assertIn("node.dataset.dueState = dueState", source)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        script = f"""
+const fs = require("fs");
+const vm = require("vm");
+
+const makeElement = (tag) => ({{
+  tagName: tag.toUpperCase(),
+  dataset: {{}},
+  attributes: {{}},
+  children: [],
+  listeners: {{}},
+  isConnected: true,
+  className: "",
+  classList: {{ add() {{}} }},
+  textContent: "",
+  hidden: false,
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+  addEventListener(type, fn) {{ (this.listeners[type] ||= []).push(fn); }},
+  append(...nodes) {{ this.children.push(...nodes); }},
+  appendChild(node) {{ this.children.push(node); return node; }},
+  replaceChildren(...nodes) {{
+    this.children = nodes.flatMap((n) => (n && n.isFragment ? n.children : [n]));
+  }},
+  querySelector(selector) {{
+    if (selector === ':scope > .univ-task-system[data-webgl-normalized="true"]') {{
+      return this.children.find((c) => c.dataset?.webglNormalized === "true") || null;
+    }}
+    return null;
+  }},
+  querySelectorAll() {{ return []; }},
+}});
+
+const grid = makeElement("div");
+grid.id = "constellation-grid";
+const body = makeElement("body");
+
+const tokyoDate = (offsetDays) => {{
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  return d.toLocaleDateString("sv-SE", {{ timeZone: "Asia/Tokyo" }});
+}};
+
+const tasks = [
+  {{ id: "root-overdue", title: "Root Overdue", priority: "high", due_date: tokyoDate(-2), status: "Ready" }},
+  {{ id: "child-near3", title: "Child Near3", parent_task_id: "root-overdue", priority: "low", due_date: tokyoDate(2), status: "Ready" }},
+  {{ id: "root-far", title: "Root Far", priority: "mid", due_date: tokyoDate(14), status: "Ready" }},
+  {{ id: "root-none", title: "Root None", status: "Ready" }},
+];
+
+const windowObj = {{
+  location: {{ search: "" }},
+  requestAnimationFrame: () => 1,
+  setTimeout: () => 1,
+  addEventListener: () => {{}},
+  dispatchEvent: () => {{}},
+  PetitUniverse: {{ tasks: () => tasks }},
+}};
+
+const documentObj = {{
+  readyState: "complete",
+  body,
+  createElement: makeElement,
+  createDocumentFragment: () => ({{ isFragment: true, children: [], appendChild(n) {{ this.children.push(n); return n; }} }}),
+  querySelector: (sel) => (sel === "#constellation-grid" ? grid : null),
+  addEventListener: () => {{}},
+}};
+
+const context = {{
+  window: windowObj,
+  document: documentObj,
+  URLSearchParams,
+  CustomEvent: function(name, init) {{ this.type = name; this.detail = init?.detail; }},
+  Date,
+  Set,
+  Map,
+  Array,
+  String,
+  Number,
+}};
+windowObj.window = windowObj;
+
+vm.runInNewContext(fs.readFileSync({repr(str(hierarchy_path))}, "utf8"), context);
+windowObj.PetitUnivWebGLHierarchy.normalize();
+
+const systems = grid.children;
+if (systems.length !== 3) throw new Error(`Expected 3 systems, got ${{systems.length}}`);
+
+const p0 = systems[0].children[0];
+const c0 = systems[0].children[1].children[0];
+const p1 = systems[1].children[0];
+const p2 = systems[2].children[0];
+
+const assertEq = (actual, expected, label) => {{
+  if (actual !== expected) throw new Error(`${{label}}: expected ${{expected}}, got ${{actual}}`);
+}};
+
+assertEq(p0.dataset.dueState, "overdue", "p0 dueState");
+assertEq(p0.dataset.priority, "high", "p0 priority");
+assertEq(c0.dataset.dueState, "near-3", "c0 dueState");
+assertEq(c0.dataset.priority, "low", "c0 priority");
+assertEq(p1.dataset.dueState, "far", "p1 dueState");
+assertEq(p1.dataset.priority, "mid", "p1 priority");
+assertEq(p2.dataset.dueState, undefined, "p2 dueState");
+assertEq(p2.dataset.priority, "mid", "p2 priority");
+"""
+        result = subprocess.run([node_bin, "-e", script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stderr or result.stdout)
 
 
 if __name__ == "__main__":
