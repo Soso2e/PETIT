@@ -13,6 +13,7 @@
   const disableButton = document.getElementById("notification-disable");
   const categories = document.getElementById("notification-categories");
   const refreshButton = document.getElementById("notification-refresh");
+  const resolveAllButton = document.getElementById("notification-resolve-all");
   const unreadBadge = document.getElementById("notification-unread");
   const eventList = document.getElementById("notification-list");
   const eventEmpty = document.getElementById("notification-empty");
@@ -179,9 +180,17 @@
     }).format(date);
   }
 
+  function updateResolveAllButton(events) {
+    if (!resolveAllButton) return;
+    const isOpenTab = eventState === "open";
+    resolveAllButton.hidden = !isOpenTab;
+    resolveAllButton.disabled = !isOpenTab || !Array.isArray(events) || events.length === 0;
+  }
+
   function renderEvents(events) {
     eventList.replaceChildren();
     eventEmpty.hidden = events.length > 0;
+    updateResolveAllButton(events);
     for (const item of events) {
       const article = document.createElement("article");
       article.className = "notification-item";
@@ -231,6 +240,22 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(changes),
     });
+  }
+
+  async function resolveAllEvents() {
+    if (!resolveAllButton || resolveAllButton.disabled) return;
+    resolveAllButton.disabled = true;
+    try {
+      const result = await fetchJson("/api/notifications/events/resolve-all", {
+        method: "POST",
+      });
+      const count = Number(result.resolved_count || 0);
+      setState(count > 0 ? `${count}件の通知を解決済みにしました。` : "未解決の通知はありません。");
+      await loadEvents();
+    } catch (error) {
+      setState(`通知を一括解決できませんでした: ${error.message}`, true);
+      await loadEvents().catch(() => undefined);
+    }
   }
 
   async function openEvent(item) {
@@ -566,6 +591,7 @@
   disableButton.addEventListener("click", disableNotifications);
   testButton.addEventListener("click", sendTestNotification);
   refreshButton.addEventListener("click", () => loadEvents().catch((error) => setState(error.message, true)));
+  resolveAllButton?.addEventListener("click", resolveAllEvents);
   for (const button of panel.querySelectorAll("[data-notification-state]")) {
     button.addEventListener("click", () => {
       eventState = button.dataset.notificationState || "open";

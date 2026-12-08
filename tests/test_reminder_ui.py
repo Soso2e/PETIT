@@ -17,6 +17,7 @@ class ReminderUiTests(unittest.TestCase):
         self.assertIn('id="reminder-list"', html)
         self.assertIn('id="notification-center-title"', html)
         self.assertIn('id="notification-list"', html)
+        self.assertIn('id="notification-resolve-all"', html)
         self.assertIn('/static/reminders.css', html)
         self.assertIn('/static/reminders.js', html)
         self.assertTrue((FRONTEND / "reminders.css").is_file())
@@ -50,6 +51,13 @@ class ReminderUiTests(unittest.TestCase):
         self.assertIn("requires_confirmation=True", tool)
         self.assertIn('"backend.tools.reminders"', builtin_catalog)
         self.assertIn('"create_reminder"', capability)
+
+    def test_notification_center_has_resolve_all_button_and_endpoint(self) -> None:
+        legacy_html = (FRONTEND / "legacy.html").read_text(encoding="utf-8")
+        script = (FRONTEND / "notifications.js").read_text(encoding="utf-8")
+        self.assertIn('id="notification-resolve-all"', legacy_html)
+        self.assertIn('notification-resolve-all', script)
+        self.assertIn('/api/notifications/events/resolve-all', script)
 
     def test_service_worker_precaches_and_separates_reminder_notifications(self) -> None:
         service_worker = (FRONTEND / "service-worker.js").read_text(encoding="utf-8")

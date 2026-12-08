@@ -236,6 +236,23 @@ def update_event_state(
     return _event_row(row)
 
 
+def resolve_all_events() -> dict[str, Any]:
+    """未解決の通知イベントをすべて解決済み・既読にする。"""
+    init_db()
+    now = db.now_iso()
+    with db.get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE notification_events SET resolved_at=?, read_at=COALESCE(read_at, ?) "
+            "WHERE resolved_at IS NULL",
+            (now, now),
+        )
+        resolved_count = max(0, int(cursor.rowcount or 0))
+    return {
+        "resolved_count": resolved_count,
+        "unread_count": list_events(limit=1)["unread_count"],
+    }
+
+
 def _resolve_task_notifications(task_id: int) -> None:
     init_db()
     now = db.now_iso()
@@ -323,6 +340,11 @@ def patch_notification_event(event_id: int, payload: NotificationEventUpdate) ->
     return JSONResponse({"event": event, "unread_count": list_events(limit=1)["unread_count"]})
 
 
+def post_resolve_all_notification_events() -> JSONResponse:
+    """未解決の通知イベントを一括で解決済みにするAPIハンドラ。"""
+    return JSONResponse(resolve_all_events())
+
+
 def get_notification_task(task_id: int) -> JSONResponse:
     task = _task_detail(task_id)
     if task is None:
@@ -369,6 +391,12 @@ def install() -> None:
         "/events",
         get_notification_events,
         methods=["GET"],
+        tags=["notification-center"],
+    )
+    notifications.router.add_api_route(
+        "/events/resolve-all",
+        post_resolve_all_notification_events,
+        methods=["POST"],
         tags=["notification-center"],
     )
     notifications.router.add_api_route(
