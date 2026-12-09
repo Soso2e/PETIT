@@ -164,11 +164,13 @@
     st.last = now;
     let keepAlive = false;
     if (st.mode === 'walking') {
+      const f = floor();
+      st.targetX = clampX(st.targetX, f);
       const speed = size() * (st.run ? 2.3 : 1.05);
       const dx = st.targetX - st.x;
       const step = Math.sign(dx) * Math.min(Math.abs(dx), speed * dt);
       st.x += step;
-      st.y = topFor(floor());
+      st.y = topFor(f);
       place();
       if (Math.abs(st.targetX - st.x) < 0.5) arrive();
       else keepAlive = true;
@@ -179,26 +181,24 @@
       st.vy = Math.min(2400, st.vy + 2600 * dt);
       st.x += st.vx * dt;
       st.y += st.vy * dt;
-      if (st.x < minX) {
+      if (st.x < minX && st.vx < 0) {
         const impactVx = Math.abs(st.vx);
         st.x = minX;
         st.vx = impactVx * 0.62;
         st.ring.vx -= Math.min(750, impactVx) * 0.45;
         if (st.vx > 80) { st.facing = 1; mascot.setFacing(1); }
-      } else if (st.x > maxX) {
+      } else if (st.x > maxX && st.vx > 0) {
         const impactVx = Math.abs(st.vx);
         st.x = maxX;
         st.vx = -impactVx * 0.62;
         st.ring.vx += Math.min(750, impactVx) * 0.45;
         if (st.vx < -80) { st.facing = -1; mascot.setFacing(-1); }
       }
-      if (st.y < 0) {
+      if (st.y < 0 && st.vy < 0) {
         const impactVy = Math.abs(st.vy);
         st.y = 0;
-        if (st.vy < 0) {
-          st.vy = impactVy * 0.45;
-          st.ring.vy -= Math.min(750, impactVy) * 0.4;
-        }
+        st.vy = impactVy * 0.45;
+        st.ring.vy -= Math.min(750, impactVy) * 0.4;
       }
       if (st.y >= ground && st.vy >= 0) {
         st.y = ground;
@@ -261,13 +261,25 @@
     }
     startLoop();
   }
+  // 画面外に大きく離れすぎているときだけ、画面端のすぐ外まで寄せてから歩いて戻す。
+  function bringNearViewport(f) {
+    const s = size();
+    const offLeft = Math.min(f.min, 0) - s;
+    const offRight = Math.max(f.max, window.innerWidth) + s * 0.2;
+    if (st.x < offLeft) { st.x = offLeft; st.ring.px = st.x; place(); }
+    else if (st.x > offRight) { st.x = offRight; st.ring.px = st.x; place(); }
+  }
+  function walkBackTo(target, f) {
+    bringNearViewport(f);
+    return walkTo(target, { run: Math.abs(target - st.x) > size() * 2.5 });
+  }
   function land() {
     st.mode = 'idle';
     mascot.setState(st.petit);
     mascot.react('joy', 'land', 700);
     const f = floor();
     if (st.x < f.min || st.x > f.max || !spotFree(st.x, st.y)) {
-      setTimeout(() => { if (st.mode === 'idle') walkTo(pickTarget() ?? clampX(st.x, f)); }, 750);
+      setTimeout(() => { if (st.mode === 'idle') walkBackTo(pickTarget() ?? clampX(st.x, f), f); }, 750);
     } else schedule();
   }
 
@@ -295,7 +307,15 @@
     if (!mascot || st.mode !== 'idle') return;
     const f = floor(), ground = topFor(f);
     const x = clampX(st.x, f);
-    if (ground > st.y + 4 && canMove()) { st.x = x; st.ring.px = x; fall(); return; }
+    if (ground > st.y + 4 && canMove()) {
+      bringNearViewport(f);
+      fall();
+      return;
+    }
+    if (canMove() && Math.abs(x - st.x) >= 2) {
+      if (Math.abs(ground - st.y) > 0.5) { st.y = ground; st.ring.py = st.y; place(); }
+      if (walkBackTo(x, f)) return;
+    }
     if (Math.abs(ground - st.y) > 0.5 || x !== st.x) { st.x = x; st.y = ground; place(); st.ring.px = st.x; st.ring.py = st.y; }
   }
 
@@ -451,14 +471,15 @@
     st.lastInput = Date.now();
     if (!d.active) { onClick(); return; }
     const { vx, vy } = event.type === 'pointercancel' ? { vx: 0, vy: 0 } : computeThrowVelocity(d, performance.now());
-    st.x = clampX(st.x, { min: 0, max: Math.max(0, window.innerWidth - size()) });
-    st.y = Math.max(0, st.y);
     let launchVy = vy;
     if (st.y >= topFor(floor()) - 2 && launchVy >= 0 && Math.abs(vx) > 180) {
       launchVy = -Math.min(420, Math.abs(vx) * 0.32);
     }
     if (canMove()) fall(vx, launchVy);
-    else { st.vx = 0; st.vy = 0; st.y = topFor(floor()); place(); resetRingPhysics(); land(); }
+    else {
+      st.x = clampX(st.x, { min: 0, max: Math.max(0, window.innerWidth - size()) });
+      st.vx = 0; st.vy = 0; st.y = topFor(floor()); place(); resetRingPhysics(); land();
+    }
   }
   function onPointerEnter() {
     if (st.mode === 'idle' && idleish() && !st.drag) mascot.react('happy', 'wiggle', 900);
