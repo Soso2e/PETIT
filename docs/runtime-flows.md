@@ -27,10 +27,13 @@ flowchart TD
     Summarize -->|JSON不正| Retry[次のセッションへ進む / 3回目で同様に記録]
     Summarize --> Episode[conversation_episodes: decisions / facts / work_in_progress / next_action]
     Summarize --> Durable{durable_knowledge}
-    Durable -->|kind付き・8〜300文字・最大5件| Memory[memory: source=auto_knowledge]
+    Durable -->|kind付き・8〜300文字・最大5件| Dedupe{既存の類似記憶あり?}
+    Dedupe -->|あり| Reinforce[既存記憶を補強: access_count / last_accessed_at 更新]
+    Dedupe -->|なし| Memory[memory: source=auto_knowledge / importance・pinned]
     Durable -->|ラベルなし / 未知のkind / 無し| Skip[記憶へは書かない]
     Episode --> Search[search_memoryのエピソード検索]
-    Memory --> Search
+    Memory --> Consolidate[memory_consolidator: 重複統合・期限切れ索引削除]
+    Consolidate --> Search
     Legacy[以前の自動抽出 source=auto_episode] --> Review[scripts/memory_review.py export: 確認用CSV]
     Review -->|本人が action を編集し apply --yes| Expire[バックアップ後に valid_until を設定 / 削除しない / restoreで戻せる]
 ```
@@ -51,7 +54,9 @@ flowchart TD
     Build --> Schedule[予定: 今日・明日のキャッシュ / 同期はしない]
     Build --> Tasks[タスク: get_tasksの既定 + 期限3日以内・超過 + 同期の未解決件数]
     Build --> Dev[開発対象: 登録フォルダの名前とGitかどうか / パス・状態は含めない]
+    Build --> MemRecall[長期記憶: pinned/高重要度 + 発話関連記憶 / auto_episode除外・最大5件]
     Dev --> Budget
+    MemRecall --> Budget
     Work --> Budget[節ごとに丸ごと採否 / 上限1800文字 / 失敗した節は落とす]
     Schedule --> Budget
     Tasks --> Budget
@@ -68,7 +73,8 @@ flowchart TD
 ```
 
 - ブロックは会話履歴へ保存しない。次のTurnで作り直す。
-- 記憶は含めない（[#446](https://github.com/Soso2e/PETIT/issues/446)）。`search_memory` は従来どおり。
+- 長期記憶は `explicit` と `auto_knowledge` のみを対象に、コア記憶（`pinned` / `importance>=8`）最大2件＋発話関連記憶最大3件（計5件・550文字以内）をローカルSQLiteから想起し、参照記録（`access_count`）を更新する。`auto_episode` は除外する。
+- `search_memory` はハイブリッド検索（Chroma + キーワード AND/OR/2-gram + 重要度/鮮度/頻度スコア）および `query=""`/`"*"` の一覧ページングに対応する。`manage_memory` でピン留め・重要度変更・アーカイブ・統合を行える。
 
 ## ActivityのジョブID検索（v0.56.4）
 

@@ -210,7 +210,7 @@ def sync_structured_data(memory_rows: list[dict[str, Any]], episode_rows: list[d
     """Incrementally index SQLite canonical data. Unchanged metadata emits no embedding request."""
     from . import db
     specs = [
-        ("petit_memory", memory_rows, "mem_", "id", lambda r: r["content"], lambda r: {"type": r.get("type", "note"), "source": r.get("source", "explicit"), "created_at": r.get("created_at", "")}, db.update_memory_indexed),
+        ("petit_memory", memory_rows, "mem_", "id", lambda r: r["content"], lambda r: {"type": r.get("type", "note"), "source": r.get("source", "explicit"), "created_at": r.get("created_at", ""), "importance": int(r.get("importance") or 5), "pinned": int(r.get("pinned") or 0)}, db.update_memory_indexed),
         ("petit_episodes", episode_rows, "episode_", "episode_id", lambda r: "\n".join([r["title"], r["summary"], r.get("decisions", ""), r.get("facts", ""), r.get("work_in_progress", ""), r.get("next_action", "")]), lambda r: {"type": "episode", "title": r["title"], "started_at": r["started_at"], "ended_at": r["ended_at"]}, db.update_episode_indexed),
     ]
     counts: dict[str, int] = {"memory": 0, "episodes": 0}

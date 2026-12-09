@@ -13,7 +13,7 @@ import logging
 import threading
 from datetime import date, datetime, timezone
 
-from . import config, summarizer
+from . import config, memory_consolidator, summarizer
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,12 @@ class SummaryScheduler:
         except Exception as exc:  # noqa: BLE001 - a bad tick must not kill the loop
             log.warning("Summarization tick failed: %s", exc)
             result = {"summarized": False, "reason": "exception", "error": str(exc)}
+        try:
+            maintenance = memory_consolidator.run_maintenance()
+            if maintenance.get("consolidated"):
+                result["consolidated_memories"] = maintenance["consolidated"]
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Memory maintenance tick skipped: %s", exc)
         self.last_result = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                             **{key: result[key] for key in ("summarized", "episodes", "skipped", "memories_saved", "pending", "reason")
                                if key in result}}

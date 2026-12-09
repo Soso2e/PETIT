@@ -5,9 +5,10 @@ The Brain used to start every Turn blind and spend a whole model round on a
 builds one small, bounded, read-only block from local SQLite so the common
 questions can be answered in a single round.
 
-Saved memories are deliberately not offered here yet: most stored rows are
-state at the time they were summarised, and offering them unasked misleads
-more than it helps. They stay reachable through search_memory.
+Saved memories are filtered to durable entries (excluding noisy ``auto_episode``
+rows): pinned / high-importance core memories and message-relevant entries are
+recalled locally from SQLite within a small character budget, and full search
+remains available through ``search_memory``.
 
 Rules:
 - Local reads only. No network, no model call, no sync.
@@ -47,7 +48,7 @@ def eligible(thread_id: str | None) -> bool:
     return not delegations.is_work_thread(thread_id)
 
 
-def build(thread_id: str | None) -> dict[str, Any]:
+def build(thread_id: str | None, user_message: str | None = None) -> dict[str, Any]:
     """Return ``{"text", "sections", "chars", "seconds"}``; ``text`` is "" when there is nothing to say."""
     started = time.perf_counter()
     empty = {"text": "", "sections": {}, "chars": 0, "seconds": 0.0}
@@ -55,7 +56,14 @@ def build(thread_id: str | None) -> dict[str, Any]:
         return empty
     now = time_context.current_datetime()
     parts: list[tuple[str, list[str], int]] = []
-    for name, collect in (("work", _work), ("schedule", _schedule), ("tasks", _tasks), ("development", _development)):
+    collectors = (
+        ("work", _work),
+        ("schedule", _schedule),
+        ("tasks", _tasks),
+        ("development", _development),
+        ("memory", lambda n: _memory(n, user_message)),
+    )
+    for name, collect in collectors:
         try:
             lines, count = collect(now)
         except Exception as exc:  # noqa: BLE001 - context is optional, the Turn is not
@@ -183,6 +191,92 @@ def _development(_now) -> tuple[list[str], int]:
     shown = names[:MAX_DEVELOPMENT_ROOTS]
     line = "[開発対象の登録名" + ("・一部" if len(names) > len(shown) else "") + "] " + " / ".join(shown)
     return [line + "（propose_development_job の repository にこの名前を指定できる）"], len(shown)
+
+
+def _memory(now, user_message: str | None) -> tuple[list[str], int]:
+    """Recall core pinned/high-importance memories and message-relevant durable memories (local SQLite only)."""
+    import re
+    import unicodedata
+
+    now_iso = now.isoformat()
+    with db.get_connection() as connection:
+        rows = [
+            dict(r)
+            for r in connection.execute(
+                "SELECT id, type, content, source, importance, pinned, access_count "
+                "FROM memory WHERE visibility='standard' AND superseded_by IS NULL "
+                "AND (valid_until IS NULL OR valid_until>?) AND source != 'auto_episode' "
+                "ORDER BY COALESCE(pinned,0) DESC, COALESCE(importance,5) DESC, COALESCE(access_count,0) DESC, id DESC "
+                "LIMIT 250",
+                (now_iso,),
+            ).fetchall()
+        ]
+    if not rows:
+        return [], 0
+
+    selected: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    # 1. Core memories (pinned or high importance)
+    for row in rows:
+        if len(selected) >= 2:
+            break
+        if row.get("pinned") or int(row.get("importance") or 5) >= 8:
+            selected.append(row)
+            seen_ids.add(int(row["id"]))
+
+    # 2. Message-relevant memories (lexical overlap, guarded against noisy matches)
+    query = unicodedata.normalize("NFKC", str(user_message or "")).casefold().strip()
+    if query:
+        terms = [t for t in re.split(r"[\s,、。・/?!！？「」()（）]+", query) if len(t) >= 2][:10]
+        compact_q = "".join(query.split())
+        q_grams = {compact_q[i : i + 2] for i in range(len(compact_q) - 1)} if len(compact_q) >= 2 else set()
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            mid = int(row["id"])
+            if mid in seen_ids:
+                continue
+            content_norm = unicodedata.normalize("NFKC", str(row.get("content") or "")).casefold()
+            term_hits = sum(1 for t in terms if t in content_norm)
+            compact_c = "".join(content_norm.split())
+            gram_hits = sum(1 for g in q_grams if g in compact_c) if q_grams else 0
+            if term_hits == 0 and gram_hits < 3:
+                continue
+            gram_ratio = (gram_hits / len(q_grams)) if q_grams else 0.0
+            if term_hits == 0 and gram_ratio < 0.25:
+                continue
+            score = term_hits * 2.0 + gram_ratio * 2.0 + (int(row.get("importance") or 5) - 5) * 0.1
+            if row.get("source") == "explicit":
+                score += 0.3
+            scored.append((score, row))
+        scored.sort(key=lambda item: (item[0], int(item[1]["id"])), reverse=True)
+        for _score, row in scored[:3]:
+            if len(selected) >= 5:
+                break
+            selected.append(row)
+            seen_ids.add(int(row["id"]))
+
+    if not selected:
+        return [], 0
+
+    lines = ["[長期記憶（関連・重要）]"]
+    used_chars = len(lines[0])
+    recalled_ids: list[int] = []
+    for row in selected:
+        prefix = "★" if row.get("pinned") else "-"
+        entry = f"{prefix} [{row.get('type') or 'note'}#id={row['id']}] {_clip(row.get('content'), 100)}"
+        if used_chars + len(entry) + 1 > 550 and recalled_ids:
+            break
+        lines.append(entry)
+        used_chars += len(entry) + 1
+        recalled_ids.append(int(row["id"]))
+
+    if recalled_ids:
+        try:
+            db.touch_memory_items(recalled_ids)
+        except Exception:  # noqa: BLE001
+            pass
+    return lines, len(recalled_ids)
 
 
 def _task_line(task: dict[str, Any]) -> str:

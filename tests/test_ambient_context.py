@@ -164,14 +164,16 @@ class AmbientContextTests(unittest.TestCase):
         self.assertIn("レポート提出", text)
         self.assertNotIn("来月の準備", text)
 
-    def test_saved_memories_are_not_offered_unasked(self):
-        # Most stored rows are state at the time of an episode summary; they stay behind search_memory.
+    def test_durable_memories_are_recalled_while_auto_episodes_stay_excluded(self):
+        # auto_episode rows are noisy state snapshots and stay behind search_memory;
+        # durable explicit / auto_knowledge memories are recalled when relevant.
         self.seed()
         db.save_memory_item("WEVORAの同期状態は正常で競合はない", "fact", "auto_episode")
         db.save_memory_item("WEVORAの敵AIはビヘイビアツリーで作る方針", "decision", "explicit")
         _result, messages = self.turn("WEVORAの敵AIどうするんだっけ")
-        self.assertNotIn("ビヘイビアツリー", json.dumps(messages, ensure_ascii=False))
-        self.assertNotIn("同期状態は正常", json.dumps(messages, ensure_ascii=False))
+        dumped = json.dumps(messages, ensure_ascii=False)
+        self.assertIn("ビヘイビアツリー", dumped)
+        self.assertNotIn("同期状態は正常", dumped)
 
     def test_cli_brains_receive_the_same_block_but_not_on_approval_resume(self):
         self.seed()

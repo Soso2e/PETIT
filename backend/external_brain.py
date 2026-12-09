@@ -94,7 +94,7 @@ def context(request_id: str, messages=None, *, include_history=True, record_metr
     if messages is None:
         # Same block as the native loop, so every Brain starts from the same known state.
         from . import ambient
-        known = ambient.build(row["thread_id"])
+        known = ambient.build(row["thread_id"], user_message=current_request)
         if known["text"]:
             reference["known_situation"] = known["text"]
             if record_metrics:
