@@ -209,3 +209,19 @@ def test_develop_merging_preserves_reply_and_shows_phase_progress():
     assert "development-merge-phase" in script
     assert 'element.dataset.progressStream = "true"' in script
     assert 'currentEl?.querySelector("[data-progress-stream=\'true\']")' in script
+
+
+def test_develop_merged_job_shows_badge_and_reply_bubble():
+    script = read("development.js")
+    assert 'return "マージ済み";' in script
+    assert 'const isMergedJob =' in script
+    assert 'control.dataset.merged = "true"' in script
+    assert 'development-merged-badge' in script
+    assert '✓ マージ済み' in script
+    assert 'development-merge-reply' in script
+    assert 'をマージしました。' in script
+    assert 'job.pr?.state || ""' in script
+
+    css = read("development.css")
+    assert ".development-merged-badge" in css
+    assert ".development-merge-reply .development-thread-stream" in css
