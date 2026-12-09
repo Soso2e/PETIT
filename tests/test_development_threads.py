@@ -517,3 +517,38 @@ def test_day_stats_and_workspace_today_counts(repository, client, development_qu
     assert s1["total_seconds"] == 60
     assert s2["job_count"] == 0
     assert s2["total_seconds"] == 120
+
+
+def test_threads_and_workspaces_include_latest_job_pr_state(repository, client, development_quota):
+    import json
+    admin(client)
+    root = str(repository)
+    client.post("/api/coding/threads", json={
+        "thread_id": "dev-merged-1", "repository": root, "title": "マージ済みスレッド",
+    })
+    created = client.post("/api/coding/jobs/start", json={
+        "thread_id": "dev-merged-1", "request_id": "dev-merged-req-1",
+        "repository": root, "goal": "PRをマージする", "model_key": "codex_sol",
+    })
+    assert created.status_code == 200
+    job_id = created.json()["id"]
+    checks = json.dumps({
+        "pr": {"number": 777, "url": "https://github.com/Soso2e/PETIT/pull/777", "state": "MERGED", "merge_ready": False},
+    })
+    with db.write_transaction() as connection:
+        connection.execute(
+            "UPDATE coding_jobs SET status='completed', checks_json=? WHERE id=?",
+            (checks, job_id),
+        )
+
+    rows = client.get("/api/coding/threads", params={"repository": root}).json()["threads"]
+    assert len(rows) == 1
+    assert rows[0]["latest_job"]["status"] == "completed"
+    assert rows[0]["latest_job"]["pr"]["state"] == "MERGED"
+    assert rows[0]["latest_job"]["pr"]["number"] == 777
+    assert "checks_json" not in rows[0]["latest_job"]
+
+    workspaces = client.get("/api/coding/workspaces").json()["repositories"]
+    assert len(workspaces) == 1
+    assert workspaces[0]["latest_job"]["pr"]["state"] == "MERGED"
+    assert "checks_json" not in workspaces[0]["latest_job"]
