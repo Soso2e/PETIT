@@ -13,7 +13,7 @@ Refs #345。Core PR #346と組み合わせて利用するTool。独立した会�
 - memoryの件数上限は設定しない。save_memoryは同じ正規化内容をvisibility内で原子的に再利用。
 - 明示的な訂正はreplaces_idを指定し、旧行にsuperseded_byを記録する。削除や全置換は行わない。
 - valid_untilは明示日付のみ。期限切れ・置換済みは通常検索と索引から外し、include_inactiveで履歴を読める。
-- 通常モデル文脈の記憶はCoreの合計5項目上限。保存制限ではない。必要なら追加検索する。
+- 通常モデル文脈の記憶はCoreでバランス配分し上限12項目（memories 6 / episodes 3 / vault_notes 3）。保存制限ではない。必要なら追加検索・ページングする。
 - private記憶は索引に送らず、standard検索に出さない。自動日次知識もprivate会話を除外する。
 - 予定とTask期限は別物。情報源・同期状態を取得してからAIが必要性を判断する。
   完全一致するローカル予定の再登録は同じレコードを返し、Taskから予定を勝手に複製しない。
@@ -62,3 +62,11 @@ python scripts/memory_review.py restore <監査ファイル>   # 直前の適用
 - 意味検索の索引（Chroma）は変更しない。検索時にSQLiteの正本で期限を確認するため、期限切れの行は結果に出ない。
 
 自動想起（Turn開始時に関連する記憶を渡す）は、上の整理と新しい入口の品質を確認してから入れる。
+
+## 長期記憶の最適化・ハイブリッド検索・自動想起・継続的整理（v0.82.0・#652）
+
+- **記憶メタデータ拡張**: `memory` テーブルへ `importance`（1〜10、種別ごとの既定値あり）、`pinned`、`access_count`、`last_accessed_at`、`tags` を追加（列追加のみ、既存データ保持）。
+- **保存時の重複チェックと補強**: `save_memory` は類似既存記憶があればヒント（`similar_existing`）を返し、同一正規化ハッシュや `summarizer` の類似 `durable_knowledge` は新規行を増やさず既存記憶の `access_count` / `last_accessed_at` を補強する。
+- **ハイブリッド検索・一覧・フィルタ**: `search_memory` は Chroma（候補多め取得）＋ SQLite（全語AND / 部分語OR / 2-gram）を組み合わせ、類似度・`source` 信頼度・`pinned`・`importance`・`access_count`・経過日数でランキングする。`query=""` または `"*"` で重要度・新しさ順の一覧ページング（`total_count` / `has_more` / `stats`）に対応し、`type` / `source` フィルタも指定できる。`brain.compact()` は `memories` 最大6件・`episodes` 最大3件・`vault_notes` 最大3件をバランス良く保持する。
+- **Turn開始時の自動想起（Ambient Context）**: `ambient.build` は `auto_episode` を除外した有効記憶から、コア記憶（`pinned` / `importance>=8`、最大2件）＋発話関連記憶（最大3件、計5件・550文字以内）をローカルSQLiteから想起し、`access_count` を更新する。
+- **継続的整理と管理ツール**: `memory_consolidator` がスケジューラ実行時等に類似重複記憶を統合（`superseded_by` 設定と `access_count`/`importance`/`pinned` 引き継ぎ、Chroma掃除）し、`manage_memory` ツール（確認付き）から `pin` / `unpin` / `set_importance` / `archive` / `consolidate` を実行できる。

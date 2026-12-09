@@ -211,7 +211,7 @@ class RenaissanceCoreTests(unittest.TestCase):
         self.assertTrue(store.result("r")["error"])
         self.assertEqual(store.result("r")["effects"][0]["status"], "unknown")
 
-    def test_memory_context_has_five_items_but_storage_is_unbounded(self):
+    def test_memory_context_is_balanced_and_bounded_but_storage_is_unbounded(self):
         for i in range(14):
             tools.dispatch("save_memory", {"content": f"独立した記録番号 {i}"})
         with db.get_connection() as connection:
@@ -219,7 +219,10 @@ class RenaissanceCoreTests(unittest.TestCase):
         packet = json.loads(brain.compact(json.dumps({
             "memories": list(range(8)), "episodes": list(range(8)), "vault_notes": list(range(8))
         }), "search_memory"))
-        self.assertEqual(sum(len(packet[k]) for k in ("memories", "episodes", "vault_notes")), 5)
+        self.assertEqual(len(packet["memories"]), 6)
+        self.assertEqual(len(packet["episodes"]), 3)
+        self.assertEqual(len(packet["vault_notes"]), 3)
+        self.assertEqual(sum(len(packet[k]) for k in ("memories", "episodes", "vault_notes")), 12)
 
     def test_cancel_before_execution_does_not_call_model(self):
         store.create_thread("a")

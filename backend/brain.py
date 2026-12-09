@@ -14,7 +14,7 @@ from .petit_prompt import voice_turn_instructions
 # Optional integrations simply disappear when their Tools are not registered.
 PUBLIC_TOOLS = {
     "list_coding_repositories", "add_coding_repository", "propose_development_job", "get_coding_task_status", "list_development_threads", "cancel_coding_task",
-    "get_current_time", "get_tasks", "get_schedule", "save_memory", "search_memory",
+    "get_current_time", "get_tasks", "get_schedule", "save_memory", "search_memory", "manage_memory",
     "get_work_status", "get_work_report", "start_work_session", "update_work_session", "record_past_work", "delete_work_session",
     "create_task", "update_task", "complete_task", "set_task_parent", "get_task_sync_status",
     "retry_task_sync", "add_schedule", "get_project_status", "register_project", "record_project_checkpoint",
@@ -158,12 +158,12 @@ def compact(raw: str, tool_name: str) -> str:
     except ValueError:
         return raw[:6000]
     if tool_name == "search_memory" and isinstance(value, dict):
-        remaining = 5
-        value["context_limit"] = 5
-        for key in ("memories", "episodes", "vault_notes"):
+        # Preserve balance across memories, episodes, and vault notes so one source doesn't starve the others.
+        limits = {"memories": 6, "episodes": 3, "vault_notes": 3}
+        value["context_limit"] = 12
+        for key, cap in limits.items():
             rows = value.get(key) or []
-            value[key] = rows[:remaining]
-            remaining -= len(value[key])
+            value[key] = rows[:cap]
         value["additional_search_available"] = True
     def trim(item):
         if isinstance(item, str):
@@ -308,7 +308,7 @@ def _run(request_id: str, *, messages: list[dict] | None = None, used_tools: lis
             messages.append({"role": "system", "content": "運用アラートはCoreが末尾に表示する。本文には重ねて書かない。未解決の事実: " + alert})
         # After the history, so the stable prefix (persona + past turns) stays cacheable.
         from . import ambient
-        known = ambient.build(row["thread_id"])
+        known = ambient.build(row["thread_id"], user_message=payload.get("message"))
         if known["text"]:
             messages.append({"role": "user", "content": known["text"]})
             with db.get_connection() as c:

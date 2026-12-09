@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from . import chroma_client, config, db, markdown_export
+from . import chroma_client, config, db, markdown_export, memory_consolidator
 from .lmstudio_client import LMStudioError, chat_completion
 
 log = logging.getLogger(__name__)
@@ -129,13 +129,28 @@ def summarize_pending(kind: str = "interval", min_conversations: int | None = No
     episode_id = db.save_episode(data)
     markdown_export.append_episode({**data, "episode_id": episode_id})
     saved = 0
+    reinforced = 0
     # Automatic promotion is intentionally narrow. Explicit save_memory remains separate.
     for item, mem_type in _durable(parsed.get("durable_knowledge")):
+        similar = memory_consolidator.find_similar_memories(item, min_similarity=0.86, limit=1)
+        if similar:
+            db.touch_memory_items([int(similar[0]["id"])])
+            reinforced += 1
+            continue
         memory_id, created = db.save_memory_item(item, mem_type, DURABLE_SOURCE)
         if created:
             saved += 1
+        else:
+            reinforced += 1
     chroma_client.sync_structured_data(db.all_memory(), db.all_episodes())
-    return {"summarized": True, "episode_id": episode_id, "conv_count": len(rows), "kind": kind, "memories_saved": saved}
+    return {
+        "summarized": True,
+        "episode_id": episode_id,
+        "conv_count": len(rows),
+        "kind": kind,
+        "memories_saved": saved,
+        "memories_reinforced": reinforced,
+    }
 
 
 def summarize_backlog(kind: str = "interval", limit: int | None = None) -> dict[str, Any]:

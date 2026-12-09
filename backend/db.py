@@ -374,10 +374,14 @@ def init_db() -> None:
         _ensure_columns(conn, "memory", {
             "updated_at": "TEXT", "valid_until": "TEXT", "superseded_by": "INTEGER",
             "visibility": "TEXT NOT NULL DEFAULT 'standard'", "source_session_id": "TEXT",
+            "importance": "INTEGER NOT NULL DEFAULT 5", "pinned": "INTEGER NOT NULL DEFAULT 0",
+            "access_count": "INTEGER NOT NULL DEFAULT 0", "last_accessed_at": "TEXT",
+            "tags": "TEXT",
         })
         conn.create_function("petit_memory_hash", 1, normalized_hash, deterministic=True)
         conn.execute("UPDATE memory SET content_hash=petit_memory_hash(content) WHERE content_hash IS NULL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_hash_visibility ON memory(content_hash,visibility)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_memory_active ON memory(visibility,superseded_by,pinned,importance)")
         _ensure_columns(conn, "calendar_events_cache", {"source_key": "TEXT", "external_id": "TEXT"})
         _ensure_columns(
             conn,
@@ -507,12 +511,34 @@ def normalized_hash(content: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def default_memory_importance(mem_type: str, source: str) -> int:
+    """Return a sensible default importance (1-10) for a memory item."""
+    if source == "auto_episode":
+        return 3
+    kind = (mem_type or "").strip().lower()
+    if kind in {"profile", "preference"}:
+        return 7
+    if kind in {"decision", "project"}:
+        return 6
+    return 5
+
+
 def save_memory_item(content: str, mem_type: str, source: str, *, visibility="standard",
-                     source_session_id=None, valid_until=None, replaces_id=None) -> tuple[int, bool]:
-    """Save a durable fact once. Exact normalized duplicates remain one record."""
+                     source_session_id=None, valid_until=None, replaces_id=None,
+                     importance: int | None = None, pinned: bool = False,
+                     tags: str | None = None) -> tuple[int, bool]:
+    """Save a durable fact once. Exact normalized duplicates remain one record and reinforce access."""
     digest = normalized_hash(content)
     if not content.strip():
         raise ValueError("memory content is empty")
+    resolved_importance = (
+        max(1, min(10, int(importance)))
+        if importance is not None
+        else default_memory_importance(mem_type, source)
+    )
+    pinned_int = 1 if pinned else 0
+    clean_tags = tags.strip() if isinstance(tags, str) and tags.strip() else None
+    now = now_iso()
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         previous = None
@@ -521,24 +547,112 @@ def save_memory_item(content: str, mem_type: str, source: str, *, visibility="st
             if previous is None or previous["visibility"] != visibility:
                 raise ValueError("replacement memory not found in this visibility scope")
         row = conn.execute(
-            "SELECT id FROM memory WHERE content_hash=? AND visibility=? AND superseded_by IS NULL "
+            "SELECT id, importance, pinned, tags FROM memory WHERE content_hash=? AND visibility=? AND superseded_by IS NULL "
             "AND (valid_until IS NULL OR valid_until>?) ORDER BY id LIMIT 1",
-            (digest, visibility, now_iso())).fetchone()
+            (digest, visibility, now)).fetchone()
         if row:
             memory_id, created = int(row["id"]), False
+            new_imp = max(int(row["importance"] or 5), resolved_importance) if importance is not None else int(row["importance"] or 5)
+            new_pin = max(int(row["pinned"] or 0), pinned_int)
+            new_tags = clean_tags if clean_tags is not None else row["tags"]
+            conn.execute(
+                "UPDATE memory SET access_count=COALESCE(access_count,0)+1, last_accessed_at=?, "
+                "importance=?, pinned=?, tags=?, updated_at=? WHERE id=?",
+                (now, new_imp, new_pin, new_tags, now, memory_id),
+            )
         else:
             cur = conn.execute(
                 "INSERT INTO memory (created_at,type,content,source,content_hash,updated_at,visibility,"
-                "source_session_id,valid_until) VALUES(?,?,?,?,?,?,?,?,?)",
-                (now_iso(), mem_type, content.strip(), source, digest, now_iso(), visibility,
-                 source_session_id, valid_until))
+                "source_session_id,valid_until,importance,pinned,access_count,last_accessed_at,tags) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
+                (now, mem_type, content.strip(), source, digest, now, visibility,
+                 source_session_id, valid_until, resolved_importance, pinned_int, now, clean_tags))
             memory_id, created = int(cur.lastrowid), True
         if previous and previous["id"] != memory_id:
             if previous["superseded_by"] not in (None, memory_id):
                 raise ValueError("memory was already superseded; inspect its current replacement")
             conn.execute("UPDATE memory SET superseded_by=?,updated_at=? WHERE id=?",
-                         (memory_id, now_iso(), replaces_id))
+                         (memory_id, now, replaces_id))
         return memory_id, created
+
+
+def touch_memory_items(memory_ids: list[int]) -> None:
+    """Record that memories were recalled or returned in search results."""
+    ids = [int(mid) for mid in dict.fromkeys(memory_ids) if mid is not None]
+    if not ids:
+        return
+    now = now_iso()
+    with get_connection() as conn:
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(
+            f"UPDATE memory SET access_count=COALESCE(access_count,0)+1, last_accessed_at=? WHERE id IN ({placeholders})",
+            [now, *ids],
+        )
+
+
+def update_memory_metadata(
+    memory_id: int,
+    *,
+    visibility: str = "standard",
+    importance: int | None = None,
+    pinned: bool | None = None,
+    valid_until: str | None = None,
+    tags: str | None = None,
+) -> dict[str, Any]:
+    """Update operational metadata on an existing memory row within the same visibility scope."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM memory WHERE id=?", (int(memory_id),)).fetchone()
+        if row is None or row["visibility"] != visibility:
+            raise ValueError("memory not found in this visibility scope")
+        updates: list[str] = []
+        values: list[Any] = []
+        if importance is not None:
+            updates.append("importance=?")
+            values.append(max(1, min(10, int(importance))))
+        if pinned is not None:
+            updates.append("pinned=?")
+            values.append(1 if pinned else 0)
+        if valid_until is not None:
+            updates.append("valid_until=?")
+            values.append(valid_until or None)
+        if tags is not None:
+            updates.append("tags=?")
+            values.append(tags.strip() or None)
+        if updates:
+            updates.append("updated_at=?")
+            values.append(now_iso())
+            values.append(int(memory_id))
+            conn.execute(f"UPDATE memory SET {', '.join(updates)} WHERE id=?", values)
+        updated = conn.execute("SELECT * FROM memory WHERE id=?", (int(memory_id),)).fetchone()
+        return dict(updated)
+
+
+def get_memory_stats(visibility: str = "standard") -> dict[str, Any]:
+    """Return summary counts and health metrics for stored memories."""
+    now = now_iso()
+    with get_connection() as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM memory WHERE visibility=?", (visibility,)).fetchone()[0])
+        active_where = "visibility=? AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until>?)"
+        active = int(conn.execute(f"SELECT COUNT(*) FROM memory WHERE {active_where}", (visibility, now)).fetchone()[0])
+        pinned = int(conn.execute(f"SELECT COUNT(*) FROM memory WHERE {active_where} AND COALESCE(pinned,0)=1", (visibility, now)).fetchone()[0])
+        unindexed = int(conn.execute(f"SELECT COUNT(*) FROM memory WHERE {active_where} AND indexed_at IS NULL", (visibility, now)).fetchone()[0])
+        by_source = {
+            str(r["source"]): int(r["cnt"])
+            for r in conn.execute(f"SELECT source, COUNT(*) AS cnt FROM memory WHERE {active_where} GROUP BY source", (visibility, now)).fetchall()
+        }
+        by_type = {
+            str(r["type"]): int(r["cnt"])
+            for r in conn.execute(f"SELECT type, COUNT(*) AS cnt FROM memory WHERE {active_where} GROUP BY type", (visibility, now)).fetchall()
+        }
+    return {
+        "total": total,
+        "active": active,
+        "inactive": max(0, total - active),
+        "pinned": pinned,
+        "unindexed": unindexed,
+        "by_source": by_source,
+        "by_type": by_type,
+    }
 
 
 def conversation_visibility_clause(conn, alias="") -> str:
