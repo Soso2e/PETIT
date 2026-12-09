@@ -7,6 +7,7 @@ transferring access counts / importance to the surviving row.
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from typing import Any
 
@@ -31,6 +32,11 @@ def _bigrams(compact: str) -> set[str]:
     return {compact[i : i + 2] for i in range(len(compact) - 1)}
 
 
+def _alnum_tokens(text: str) -> set[str]:
+    norm = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return set(re.findall(r"[a-z0-9]+", norm))
+
+
 def text_similarity(a: str, b: str) -> float:
     """Compute normalized character bigram Dice similarity in [0.0, 1.0]."""
     ca, cb = _normalize_compact(a), _normalize_compact(b)
@@ -38,16 +44,21 @@ def text_similarity(a: str, b: str) -> float:
         return 0.0
     if ca == cb:
         return 1.0
+    # Distinct numbers/identifiers (e.g. "item 1" vs "item 2", "v1" vs "v2") should not be merged as duplicates.
+    tok_a, tok_b = _alnum_tokens(a), _alnum_tokens(b)
+    alnum_mismatch = bool((tok_a or tok_b) and tok_a != tok_b)
     shorter, longer = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
     if shorter in longer and len(shorter) >= 8:
         ratio = len(shorter) / len(longer)
         if ratio >= 0.65:
-            return round(max(0.85, ratio), 4)
+            score = round(max(0.85, ratio), 4)
+            return min(score, 0.70) if alnum_mismatch else score
     ga, gb = _bigrams(ca), _bigrams(cb)
     if not ga or not gb:
         return 0.0
     overlap = len(ga & gb)
-    return round((2.0 * overlap) / (len(ga) + len(gb)), 4)
+    score = round((2.0 * overlap) / (len(ga) + len(gb)), 4)
+    return min(score, 0.70) if alnum_mismatch else score
 
 
 def find_similar_memories(

@@ -145,6 +145,13 @@ class LongTermMemoryOptimizationTests(unittest.TestCase):
             arch_res = memory.manage_memory("archive", memory_id=id2)
             self.assertIsNotNone(arch_res["memory"]["valid_until"])
 
+    def test_distinct_alphanumeric_tokens_are_not_merged(self):
+        id_a, _ = db.save_memory_item("ユーザーの長く続く事実その1", "fact", "auto_knowledge")
+        id_b, _ = db.save_memory_item("ユーザーの長く続く事実その2", "fact", "auto_knowledge")
+        res = memory_consolidator.consolidate_memories()
+        self.assertEqual(res["merged"], 0)
+        self.assertNotEqual(id_a, id_b)
+
     def test_summarizer_reinforces_existing_similar_memory(self):
         existing_id, _ = db.save_memory_item("ユーザーは毎朝8時にコーヒーを飲む", "preference", "explicit")
         db.save_conversation("毎朝コーヒー飲むよ", "覚えておきますね！", session_id="web")

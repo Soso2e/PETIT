@@ -132,7 +132,7 @@ def summarize_pending(kind: str = "interval", min_conversations: int | None = No
     reinforced = 0
     # Automatic promotion is intentionally narrow. Explicit save_memory remains separate.
     for item, mem_type in _durable(parsed.get("durable_knowledge")):
-        similar = memory_consolidator.find_similar_memories(item, min_similarity=0.82, limit=1)
+        similar = memory_consolidator.find_similar_memories(item, min_similarity=0.86, limit=1)
         if similar:
             db.touch_memory_items([int(similar[0]["id"])])
             reinforced += 1
