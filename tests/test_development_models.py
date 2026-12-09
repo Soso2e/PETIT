@@ -219,3 +219,38 @@ def test_infer_model_key_resolves_stored_provider_and_model():
     assert models.infer_model_key("claude_code", "sonnet") == "claude_sonnet"
     assert models.infer_model_key("codex", "gpt-6.1-sol") == "codex_sol"
     assert models.infer_model_key("unknown_provider", "foo") is None
+
+
+def test_auto_compares_weekly_with_antigravity_bonus_and_five_hour_threshold(monkeypatch):
+    # Antigravity (27 + 20 = 47) < Claude (59) < Codex (69) -> Codex wins
+    quotas = {
+        "antigravity_hydrogen": {"available": True, "five_hour": 96, "weekly": 27},
+        "antigravity_neon": {"available": True, "five_hour": 96, "weekly": 27},
+        "codex_sol": {"available": True, "five_hour": 96, "weekly": 69},
+        "claude_sonnet": {"available": True, "five_hour": 100, "weekly": 59},
+        "claude_opus": {"available": True, "five_hour": 100, "weekly": 59},
+    }
+    monkeypatch.setattr(models, "usage", lambda: quotas)
+    assert models.select("auto", "medium")[:2] == ("codex", "gpt-6.2-sol")
+
+    # Antigravity (50 + 20 = 70) > Codex (65) -> Antigravity Hydrogen wins due to cost-efficiency bonus
+    quotas["antigravity_hydrogen"]["weekly"] = 50
+    quotas["antigravity_neon"]["weekly"] = 50
+    quotas["codex_sol"]["weekly"] = 65
+    assert models.select("auto", "medium")[:2] == ("antigravity_cli", "gemini-4-hydrogen-medium")
+
+    # Five-hour < 10% is skipped when healthy candidates exist
+    quotas["antigravity_hydrogen"] = {"available": True, "five_hour": 5, "weekly": 95}
+    quotas["antigravity_neon"] = {"available": True, "five_hour": 5, "weekly": 95}
+    quotas["codex_sol"] = {"available": True, "five_hour": 9, "weekly": 90}
+    quotas["claude_sonnet"] = {"available": True, "five_hour": 40, "weekly": 30}
+    quotas["claude_opus"] = {"available": True, "five_hour": 40, "weekly": 30}
+    assert models.select("auto", "medium")[:2] == ("claude_code", "sonnet")
+
+    # If every candidate has five_hour < 10%, fall back to the highest-scoring available model
+    quotas["claude_sonnet"]["five_hour"] = 8
+    quotas["claude_opus"]["five_hour"] = 8
+    assert models.select("auto", "medium")[:2] == ("antigravity_cli", "gemini-4-hydrogen-medium")
+
+    # Thread continuation preserves preferred_model_key even when another model has higher weekly quota
+    assert models.select("auto", "medium", preferred_model_key="claude_sonnet")[:2] == ("claude_code", "sonnet")

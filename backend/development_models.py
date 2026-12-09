@@ -19,6 +19,9 @@ MODELS = {
 }
 CODEX_SOL_MODELS = {"gpt-6.2-sol": "Codex Sol 6.2", "gpt-6.1-sol": "Codex Sol 6.1"}
 EFFORTS = ("low", "medium", "high")
+AUTO_MIN_FIVE_HOUR = 10
+ANTIGRAVITY_WEEKLY_BONUS = 20
+_AUTO_TIEBREAK_ORDER = ("antigravity_hydrogen", "codex_sol", "claude_sonnet", "antigravity_neon", "claude_opus")
 # Probing three CLIs takes seconds. A recent result is served as is; an older one is still served
 # at once while a single background probe replaces it, so creating a job does not wait for the CLIs.
 FRESH_SECONDS = 60
@@ -261,22 +264,30 @@ def select(key, effort, lightweight=False, *, preferred_model_key=None):
         return _choose(key, effort, lightweight, usage(allow_stale=False), preferred_model_key=preferred_model_key)
 
 
+def _auto_score(model_key, item):
+    weekly = item.get("weekly")
+    five = item.get("five_hour")
+    provider = MODELS[model_key][0]
+    effective_weekly = -1 if weekly is None else weekly + (ANTIGRAVITY_WEEKLY_BONUS if provider == "antigravity_cli" else 0)
+    effective_five = -1 if five is None else five
+    rank = _AUTO_TIEBREAK_ORDER.index(model_key) if model_key in _AUTO_TIEBREAK_ORDER else len(_AUTO_TIEBREAK_ORDER)
+    return (effective_weekly, effective_five, -rank)
+
+
 def _choose(key, effort, lightweight, quotas, preferred_model_key=None):
     if key == "auto":
         if preferred_model_key in MODELS and (quotas.get(preferred_model_key) or {}).get("available"):
             key = preferred_model_key
-        elif quotas["antigravity_hydrogen"]["available"]:
-            key = "antigravity_hydrogen"
         else:
-            candidates = [k for k in MODELS if quotas[k]["available"]]
+            candidates = [k for k in MODELS if (quotas.get(k) or {}).get("available")]
             if not candidates:
                 raise ValueError("利用可能な開発CLIがありません。設定の認証と利用枠を確認してください。")
-
-            def score(k):
-                item = quotas[k]
-                return tuple(-1 if item[field] is None else item[field] for field in ("weekly", "five_hour"))
-
-            key = max(candidates, key=score)
+            healthy = [
+                k for k in candidates
+                if isinstance(quotas[k].get("five_hour"), (int, float)) and quotas[k]["five_hour"] >= AUTO_MIN_FIVE_HOUR
+            ]
+            pool = healthy or candidates
+            key = max(pool, key=lambda k: _auto_score(k, quotas[k]))
     if not quotas[key]["available"]:
         raise ValueError("選択したCLIの接続・認証または利用枠を確認してください。")
     provider, model, label = MODELS[key]

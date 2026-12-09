@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import urllib.error
@@ -138,7 +139,7 @@ def read_cached_usage(now: float | None = None) -> dict | None:
     }
 
 
-def _read_oauth_token(now_ts: float) -> str | None:
+def _read_oauth_token(now_ts: float, *, allow_expired: bool = False) -> str | None:
     creds = _load_json(credentials_path())
     oauth = creds.get("claudeAiOauth")
     if not isinstance(oauth, dict):
@@ -147,9 +148,32 @@ def _read_oauth_token(now_ts: float) -> str | None:
     if not isinstance(token, str) or not token.strip():
         return None
     expires_ts = _parse_timestamp(oauth.get("expiresAt"))
-    if expires_ts is not None and now_ts >= expires_ts:
+    if not allow_expired and expires_ts is not None and now_ts >= expires_ts:
         return None
     return token.strip()
+
+
+def _refresh_oauth_token() -> bool:
+    """Invoke `claude auth status` once so Claude Code refreshes an expired OAuth token."""
+    from . import claude_code_brain
+
+    if not claude_code_brain.executable():
+        return False
+    try:
+        proc = subprocess.run(
+            claude_code_brain._auth_command("auth", "status"),
+            cwd=tempfile.gettempdir(),
+            env=claude_code_brain.environment(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _parse_oauth_payload(payload: dict) -> dict | None:
@@ -205,6 +229,9 @@ def _try_oauth_fallback(now_ts: float) -> dict | None:
         if last_attempt is not None and now_ts - last_attempt < OAUTH_MIN_INTERVAL_SECONDS:
             return None
         token = _read_oauth_token(now_ts)
+        if not token and _read_oauth_token(now_ts, allow_expired=True):
+            if _refresh_oauth_token():
+                token = _read_oauth_token(now_ts)
         if not token:
             return None
         attempt_iso = datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(timespec="seconds")
