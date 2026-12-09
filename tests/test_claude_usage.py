@@ -143,3 +143,49 @@ def test_statusline_main_quiet_handles_stdin(monkeypatch, tmp_path, capsys):
     data = json.loads(cache_file.read_text(encoding="utf-8"))
     assert data["five_hour"]["remaining_percent"] == 90
     assert data["seven_day"]["remaining_percent"] == 80
+
+
+def test_oauth_fallback_refreshes_expired_token(monkeypatch, tmp_path):
+    cache_file = tmp_path / "claude_usage_cache.json"
+    creds_file = tmp_path / ".credentials.json"
+    monkeypatch.setenv("PETIT_CLAUDE_USAGE_CACHE_PATH", str(cache_file))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    now = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc).timestamp()
+    creds_file.write_text(json.dumps({
+        "claudeAiOauth": {
+            "accessToken": "sk-ant-oat01-expired",
+            "expiresAt": (now - 60) * 1000,
+        }
+    }), encoding="utf-8")
+
+    refreshed = []
+
+    def fake_refresh():
+        refreshed.append(True)
+        creds_file.write_text(json.dumps({
+            "claudeAiOauth": {
+                "accessToken": "sk-ant-oat01-fresh",
+                "expiresAt": (now + 3600) * 1000,
+            }
+        }), encoding="utf-8")
+        return True
+
+    def fake_urlopen(req, timeout=5):
+        assert req.headers["Authorization"] == "Bearer sk-ant-oat01-fresh"
+        body = json.dumps({
+            "five_hour": {"utilization": 10.0, "resets_at": "2026-12-09T14:00:00Z"},
+            "seven_day": {"utilization": 41.0, "resets_at": "2026-12-14T00:00:00Z"},
+        }).encode("utf-8")
+        resp = Mock()
+        resp.status = 200
+        resp.read.return_value = body
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = lambda s, *a: False
+        return resp
+
+    monkeypatch.setattr(claude_usage, "_refresh_oauth_token", fake_refresh)
+    monkeypatch.setattr(claude_usage.urllib.request, "urlopen", fake_urlopen)
+    measured = claude_usage.get_measured_usage(now=now)
+    assert refreshed == [True]
+    assert measured == {"source": "oauth_api", "updated_at": now, "five_hour": 90, "weekly": 59}
