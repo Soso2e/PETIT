@@ -251,10 +251,11 @@ html[data-petit-theme="light"] .orbit::after { background:radial-gradient(ellips
 .model-routing__state,.notification-panel__state { min-height:18px; color:var(--ui-muted); font-size:10px; }
 .model-routing__state--error,.notification-panel__state[data-state="error"] { color:var(--ui-danger); }
 .notification-filters,.notification-panel__actions { display:flex; flex-wrap:wrap; gap:6px; }
-.notification-filter,.notification-panel__refresh,.notification-panel__actions button {
+.notification-filter,.notification-panel__refresh,.notification-panel__resolve-all,.notification-panel__actions button {
   min-height:36px; padding:0 11px; border:1px solid var(--ui-line); border-radius:8px;
   background:transparent; color:var(--ui-muted); font:inherit; font-size:10px;
 }
+.notification-panel__resolve-all:disabled { opacity:0.45; cursor:not-allowed; }
 .notification-filter--active { border-color:var(--ui-line-strong); background:var(--ui-soft); color:var(--ui-text); }
 .notification-empty { margin:0; padding:30px 12px; border:1px dashed var(--ui-line); border-radius:8px; color:var(--ui-muted); font-size:11px; text-align:center; }
 
