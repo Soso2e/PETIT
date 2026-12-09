@@ -566,9 +566,10 @@
     return Number.isFinite(date) ? new Date(date).toLocaleString("ja-JP") : "時刻不明";
   };
   const statusLabel = (status, job = null) => {
-    if (status === "completed" && job?.pr?.state === "MERGED") return "マージ完了";
+    if (status === "completed" && job?.pr?.state === "MERGED") return "マージ済み";
     return states[status] || status || "未開始";
   };
+  const isMergedJob = (job) => Boolean(job && job.status === "completed" && job.pr?.state === "MERGED");
   const shorten = (value, limit = 140) => String(value || "").slice(0, limit);
   const empty = (parent, message) => parent.replaceChildren(append(document.createDocumentFragment(), "p", message));
   let repositories = [];
@@ -1051,6 +1052,7 @@
     const triage = data.triage_status || "active";
     const isRunning = active.has(status);
     const needsAttention = Object.hasOwn(attentionPriority, status);
+    const isMerged = isMergedJob(latest);
     const control = append(parent, "button", "");
     control.type = "button";
     control.className = "development-thread-card";
@@ -1060,6 +1062,8 @@
     } else if (needsAttention) {
       control.dataset.attention = "true";
       control.dataset.status = status;
+    } else if (isMerged) {
+      control.dataset.merged = "true";
     }
     if (triage !== "active") {
       control.dataset.triage = triage;
@@ -1067,7 +1071,7 @@
     const head = append(control, "div", "");
     head.className = "development-thread-card-head";
     append(head, "strong", data.title || "名称未設定の開発チャット");
-    if (isRunning || needsAttention || triageLabels[triage]) {
+    if (isRunning || needsAttention || isMerged || triageLabels[triage]) {
       const badges = append(head, "div", "");
       badges.className = "development-thread-badges";
       if (triageLabels[triage]) {
@@ -1077,20 +1081,24 @@
       }
       if (isRunning) {
         const icon = status === "running" ? "▶ " : "… ";
-        const activeBadge = append(badges, "span", icon + statusLabel(status));
+        const activeBadge = append(badges, "span", icon + statusLabel(status, latest));
         activeBadge.className = "development-active-badge";
         activeBadge.dataset.status = status;
       } else if (needsAttention) {
         const icon = status === "ready_for_review" ? "✓ " : "⚠ ";
-        const badge = append(badges, "span", icon + statusLabel(status));
+        const badge = append(badges, "span", icon + statusLabel(status, latest));
         badge.className = "development-attention-badge";
         badge.dataset.status = status;
+      } else if (isMerged) {
+        const mergedBadge = append(badges, "span", "✓ マージ済み");
+        mergedBadge.className = "development-merged-badge";
+        if (latest?.pr?.number) mergedBadge.title = "PR #" + latest.pr.number + " マージ済み";
       }
     }
     const meta = append(control, "span", [
       options.showRepository ? repoLabel(data.repository) : null,
       latest?.provider || "CLI未選択",
-      statusLabel(latest?.status),
+      statusLabel(latest?.status, latest),
       timestamp(latest?.updated_at || data.created_at),
     ].filter(Boolean).join(" · "));
     meta.className = "development-muted";
@@ -1181,7 +1189,7 @@
       append(control, "span", parts.join(" · ")).className = "development-repository-meta";
       if (root.latest_job) append(control, "span",
         shorten(root.latest_job.summary || root.latest_job.goal, 120) +
-        " / " + statusLabel(root.latest_job.status)).className = "development-thread-preview";
+        " / " + statusLabel(root.latest_job.status, root.latest_job)).className = "development-thread-preview";
       if (root.error) append(control, "span", root.error).className = "development-muted";
       control.disabled = Boolean(root.error);
       control.addEventListener("click", () => void openRepository(root.path));
@@ -1219,7 +1227,7 @@
     $("development-repo-status").textContent = [
       root.path, root.mode === "git" ? "ブランチ " + (root.branch || "不明") : "Git未設定",
       root.changed == null ? "変更 未確認" : "変更 " + root.changed + "件",
-      recent ? "最後の依頼 " + statusLabel(recent.status) + "（" + timestamp(recent.updated_at) + "）" : "開発依頼はまだありません",
+      recent ? "最後の依頼 " + statusLabel(recent.status, recent) + "（" + timestamp(recent.updated_at) + "）" : "開発依頼はまだありません",
       "確認 " + timestamp(root.observed_at),
     ].join(" · ");
     renderRepositoryExtras(root);
@@ -1285,6 +1293,7 @@
   function turnJobSignature(job) {
     return JSON.stringify([
       job.status, job.goal || "", Boolean(job.cancel_requested), job.summary || "", job.error || "", job.updated_at || "",
+      job.pr?.state || "", job.pr?.number || "",
       (job.actions || []).map((a) => a.status),
     ]);
   }
@@ -1362,6 +1371,29 @@
         append(traceDetails, "summary", "実行過程・途中応答（" + traces.length + "件）");
         createTrace(append(traceDetails, "div", "")).update(undefined, traces.map((ev) =>
           ev.kind === "cli_tool" ? ev.detail : (retryPhases[ev.kind] || phases[ev.kind] || ev.kind) + ": " + ev.detail), false);
+      }
+    }
+    if (isMergedJob(job)) {
+      const mergeReply = append(entry, "div", "");
+      mergeReply.className = "development-thread-reply development-merge-reply";
+      const mergeMeta = append(mergeReply, "div", "");
+      mergeMeta.className = "development-thread-reply-meta";
+      append(mergeMeta, "strong", "PETIT");
+      const mergedBadge = append(mergeMeta, "span", "✓ マージ済み");
+      mergedBadge.className = "development-merged-badge";
+      append(mergeMeta, "small", timestamp(job.updated_at)).className = "development-muted";
+      const mergeStream = append(mergeReply, "div", "");
+      mergeStream.className = "development-thread-stream";
+      const mergeBody = append(mergeStream, "div", "");
+      mergeBody.className = "message-body development-thread-body";
+      const prNum = job.pr?.number ? "PR #" + job.pr.number : "PR";
+      append(mergeBody, "p", prNum + " をマージしました。");
+      if (job.pr?.url) {
+        const prLink = append(mergeBody, "a", prNum + " を開く");
+        prLink.className = "development-pr-link";
+        prLink.href = job.pr.url;
+        prLink.target = "_blank";
+        prLink.rel = "noopener noreferrer";
       }
     }
     if (job.status === "merging") {
@@ -1528,7 +1560,7 @@
       syncThreadComposerDefaults(data, threadChanged);
       $("development-thread-meta").textContent = [
         data.repository || "リポジトリなし", latest?.provider || "CLI未選択",
-        latest ? statusLabel(latest.status) : "未開始",
+        latest ? statusLabel(latest.status, latest) : "未開始",
       ].join(" · ");
       renderJobHistory(data.jobs);
       const attachPanel = $("development-thread-attach");

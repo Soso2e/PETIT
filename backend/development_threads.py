@@ -6,6 +6,7 @@ coding_jobs tables. Legacy/unbound jobs are not silently assigned to a thread.
 from __future__ import annotations
 
 from datetime import date as CalendarDate, datetime, timedelta, timezone
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -251,9 +252,20 @@ def sync_chat_threads():
             )
 
 
+def _extract_pr(checks_json: str | None) -> dict | None:
+    if not checks_json:
+        return None
+    try:
+        checks = json.loads(checks_json)
+    except (TypeError, ValueError):
+        return None
+    pr = checks.get("pr") if isinstance(checks, dict) else None
+    return pr if isinstance(pr, dict) else None
+
+
 def _latest(connection, thread_id):
     row = connection.execute(
-        "SELECT j.id,j.goal,j.summary,j.error,j.provider,j.status,j.updated_at,j.created_at "
+        "SELECT j.id,j.goal,j.summary,j.error,j.provider,j.status,j.checks_json,j.updated_at,j.created_at "
         "FROM coding_jobs j JOIN coding_job_routes r ON r.job_id=j.id "
         "WHERE r.thread_id=? ORDER BY j.created_at DESC,j.id DESC LIMIT 1",
         (thread_id,)
@@ -261,6 +273,7 @@ def _latest(connection, thread_id):
     if not row:
         return None
     job = dict(row)
+    job["pr"] = _extract_pr(job.pop("checks_json", None))
     job["latest_message"] = (job["summary"] or job["error"] or job["goal"])[:300]
     return job
 
@@ -497,10 +510,15 @@ def repositories():
                 except (ValueError, OSError):
                     root["error"] = "Gitの最新状態を取得できません。"
             row = connection.execute(
-                "SELECT j.id,j.goal,j.summary,j.status,j.updated_at FROM coding_jobs j "
+                "SELECT j.id,j.goal,j.summary,j.status,j.checks_json,j.updated_at FROM coding_jobs j "
                 "WHERE j.repository=? ORDER BY j.updated_at DESC,j.id DESC LIMIT 1", (path,)
             ).fetchone()
-            root["latest_job"] = dict(row) if row else None
+            if row:
+                latest_job = dict(row)
+                latest_job["pr"] = _extract_pr(latest_job.pop("checks_json", None))
+                root["latest_job"] = latest_job
+            else:
+                root["latest_job"] = None
             root["thread_count"] = connection.execute(
                 "SELECT COUNT(*) FROM coding_develop_threads WHERE repository=? AND archived_at IS NULL AND deleted_at IS NULL", (path,)
             ).fetchone()[0]
