@@ -135,6 +135,19 @@ flowchart TD
     Ledger --> Final["/api/chat 応答で確定本文・used_tools・pending_actions・model_route を描画"]
 ```
 
+## PETIT起動時の5時間枠開始
+
+```mermaid
+flowchart TD
+    Open[PETITを開く] --> Auth[管理者セッションと同一オリジンを確認]
+    Auth --> Probe[許可済みCLIの最新利用枠をバックグラウンドで確認]
+    Probe --> Eligible{未開始の5時間枠と週次残量を確認}
+    Eligible -->|確認済み| Claim{SQLiteで共有枠の送信試行を確保}
+    Claim -->|確保済み| Send[代表モデルに固定プロンプトを1回送信]
+    Eligible -->|対象外または不明| Stop[終了]
+    Claim -->|直近5時間に試行済み| Stop
+```
+
 ## 開発ジョブ（v0.52.0・#418）
 
 Chat の提案と Develop の直接依頼は同じ SQLite 台帳と Worker を使う。既存の一般作業の CLI 委譲は次節を参照。

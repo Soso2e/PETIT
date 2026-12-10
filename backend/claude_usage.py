@@ -200,7 +200,7 @@ def _parse_oauth_payload(payload: dict) -> dict | None:
     return result
 
 
-def _request_oauth_usage(token: str) -> dict | None:
+def _request_oauth_usage(token: str, *, raw: bool = False) -> dict | None:
     req = urllib.request.Request(
         OAUTH_USAGE_URL,
         method="GET",
@@ -216,9 +216,15 @@ def _request_oauth_usage(token: str) -> dict | None:
             if getattr(resp, "status", 200) != 200:
                 return None
             body = json.loads(resp.read().decode("utf-8"))
-            return _parse_oauth_payload(body)
+            return body if raw and isinstance(body, dict) else _parse_oauth_payload(body)
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return None
+
+
+def fresh_subscription_windows() -> dict | None:
+    """Read current subscription windows without substituting estimated or cached values."""
+    token = _read_oauth_token(datetime.now(timezone.utc).timestamp())
+    return _request_oauth_usage(token, raw=True) if token else None
 
 
 def _try_oauth_fallback(now_ts: float) -> dict | None:

@@ -99,6 +99,7 @@ def auth_status():
         response = json.loads(_probe("auth", "status").stdout)
         if isinstance(response, dict) and type(response.get("loggedIn")) is bool:
             result["authentication"] = "logged_in" if response["loggedIn"] else "logged_out"
+            result["subscription_type"] = response.get("subscriptionType")
             result["subscription"] = response.get("authMethod") == "claude.ai" or (
                 response["loggedIn"] and response.get("apiProvider") == "firstParty"
                 and response.get("authMethod") not in {"apiKey", "none"})
