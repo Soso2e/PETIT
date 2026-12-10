@@ -608,8 +608,17 @@ async function restoreConversationOrOpener() {
   if (!restored) await loadOpener();
 }
 
+function startIdleUsageWindows() {
+  if (document.hidden) return;
+  void fetch("/api/coding/usage/start-idle-windows", {
+    method: "POST",
+    headers: { "X-Petit-Request": "1" },
+  }).catch(() => {});
+}
+
 function initialize() {
   // The input is usable immediately. Slow integrations must never block startup.
+  if (!desktopChatState) startIdleUsageWindows();
   inputEl.focus();
   void loadModelRouting();
   void checkHealth();
@@ -624,6 +633,7 @@ function initialize() {
 }
 
 window.setInterval(checkHealth, 60000);
+document.addEventListener('visibilitychange', startIdleUsageWindows);
 if (desktopChatState) document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { void checkHealth(); void pollJobs(); }
 });
@@ -631,6 +641,7 @@ if (desktopChatState) {
   document.addEventListener('petit:desktop-deactivate', () => { desktopBackground = true; });
   document.addEventListener('petit:desktop-activate', () => {
     desktopBackground = false; void checkHealth(); void pollJobs();
+    startIdleUsageWindows();
   });
 }
 initialize();

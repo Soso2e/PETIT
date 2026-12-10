@@ -1862,6 +1862,15 @@
 
   const initialize = async () => {
     checkHealth();
+    const startIdleUsageWindows = () => {
+      if (document.hidden) return;
+      void fetch("/api/coding/usage/start-idle-windows", {
+        method: "POST",
+        headers: { "X-Petit-Request": "1" },
+      }).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", startIdleUsageWindows);
+    startIdleUsageWindows();
     setupChatLogDialog();
     await loadModelRouting();
     await restoreHistory();
