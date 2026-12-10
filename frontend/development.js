@@ -5,7 +5,7 @@
     merging: "CI確認・マージ中",
     waiting_approval: "PC操作の承認待ち", ready_for_review: "レビュー待ち",
     checks_failed: "チェック失敗", cancelled: "取消済み", failed: "失敗",
-    interrupted: "再起動で中断", completed: "レビュー完了",
+    interrupted: "Core停止で中断", completed: "レビュー完了",
   };
   const operations = { write: "書き込み", move: "移動", delete: "削除", command: "コマンド実行" };
   const active = new Set(["queued", "running", "merging"]);

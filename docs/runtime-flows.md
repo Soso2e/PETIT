@@ -189,6 +189,8 @@ flowchart TD
     Native -.-> RemoteGit[変更完了後にpushとPR作成を案内 / mergeは依頼時のみ]
     Native -->|自然文の終了応答| Check{Core静的検査<br/>通常のGit改行設定で差分を検査<br/>オープンPRがあれば merge_ready を記録}
     Native -->|失敗した場合は差分を保持| Error
+    Native -->|Core停止: 差分を保持| Interrupted
+    Native -->|利用者の取消要求: 差分を保持| Cancelled[cancelled]
     Native -.-> Progress
     Native -.-> Session[(coding_job_sessions にCLIのセッションIDを保存)]
     Check -->|成功| Review[ready_for_review]
