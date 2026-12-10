@@ -77,6 +77,16 @@ def update_cache_from_payload(payload: dict, cache_file: Path | None = None, now
     if five is None:
         return None
     seven = _normalize_window(limits.get("seven_day"))
+    model_limits = {}
+    for raw_key, model_name in (
+        ("seven_day_opus", "opus"),
+        ("seven_day_sonnet", "sonnet"),
+        ("opus", "opus"),
+        ("sonnet", "sonnet"),
+    ):
+        norm = _normalize_window(limits.get(raw_key))
+        if norm is not None:
+            model_limits[model_name] = norm
 
     target = cache_file or _cache_path()
     existing = {}
@@ -95,9 +105,10 @@ def update_cache_from_payload(payload: dict, cache_file: Path | None = None, now
         "five_hour": five,
         "seven_day": seven,
     }
+    if model_limits:
+        record["model_limits"] = model_limits
     if existing.get("last_oauth_attempt_at"):
         record["last_oauth_attempt_at"] = existing["last_oauth_attempt_at"]
-        record["oauth_failed"] = bool(existing.get("oauth_failed"))
     _atomic_write_json(target, record)
     return record
 

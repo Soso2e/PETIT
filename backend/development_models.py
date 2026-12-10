@@ -101,6 +101,28 @@ def _claude_usage_limit_since(since_ts: float) -> bool:
     return row is not None
 
 
+def _claude_model_entry(measured: dict, limited: bool, model_key: str) -> dict:
+    base_weekly = measured.get("weekly")
+    model_limits = measured.get("model_limits") or {}
+    model_limit = model_limits.get(model_key) if isinstance(model_limits, dict) else None
+    weekly = base_weekly
+    if isinstance(model_limit, dict) and model_limit.get("remaining_percent") is not None:
+        model_rem = model_limit["remaining_percent"]
+        weekly = model_rem if base_weekly is None else min(base_weekly, model_rem)
+    snapshot = {
+        **measured,
+        "state": "stale" if measured.get("stale") else "fresh",
+        "limited": limited,
+    }
+    return {
+        "authenticated": True,
+        "five_hour": 0 if limited else measured["five_hour"],
+        "weekly": weekly,
+        "estimated": False,
+        "quota_snapshot": snapshot,
+    }
+
+
 def _claude():
     auth = claude_code_brain.auth_status()
     if auth["authentication"] != "logged_in" or not auth.get("subscription"):
@@ -108,14 +130,16 @@ def _claude():
     measured = claude_usage.get_measured_usage()
     if measured is not None:
         limited = _claude_usage_limit_since(measured["updated_at"])
-        entry = {"authenticated": True, "five_hour": 0 if limited else measured["five_hour"],
-                 "weekly": measured.get("weekly"), "estimated": False,
-                 "quota_snapshot": {**measured, "limited": limited}}
-        return {"claude_opus": entry, "claude_sonnet": dict(entry)}
+        return {
+            "claude_opus": _claude_model_entry(measured, limited, "opus"),
+            "claude_sonnet": _claude_model_entry(measured, limited, "sonnet"),
+        }
 
-    # Fallback when neither statusLine cache nor daily OAuth usage is available:
+    # Fallback when neither statusLine cache nor OAuth usage is available:
     # PETIT can count its own requests only. The budgets below are routing weights,
     # independent of the Anthropic plan and of usage outside this installation.
+    diag = claude_usage.get_cache_diagnostics()
+
     def remaining(hours, budget):
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
         with db.get_connection() as connection:
@@ -127,7 +151,20 @@ def _claude():
 
     five, limited = remaining(5, 40)
     weekly, _ = remaining(168, 200)
-    entry = {"authenticated": True, "five_hour": 0 if limited else five, "weekly": weekly, "estimated": True}
+    entry = {
+        "authenticated": True,
+        "five_hour": 0 if limited else five,
+        "weekly": weekly,
+        "estimated": True,
+        "quota_snapshot": {
+            "state": diag.get("state") or "unfetched",
+            "error": diag.get("error"),
+            "last_attempt_at": diag.get("last_attempt_at"),
+            "backoff_until": diag.get("backoff_until"),
+            "last_snapshot": diag.get("last_snapshot"),
+            "limited": limited,
+        },
+    }
     return {"claude_opus": entry, "claude_sonnet": dict(entry)}
 
 
@@ -175,7 +212,7 @@ def _cached(eligible, limit):
     """The cached result for these providers if it is younger than ``limit`` seconds. Call with _lock held."""
     if _cache and _cache[0] == eligible and time.monotonic() - _cache[1] < limit:
         snapshot = (_cache[2].get("claude_sonnet") or {}).get("quota_snapshot")
-        if snapshot:
+        if snapshot and snapshot.get("updated_at"):
             now = time.time()
             expires = snapshot["updated_at"] + claude_usage.CACHE_MAX_AGE_SECONDS
             if any(now >= deadline for deadline in (
