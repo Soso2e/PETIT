@@ -87,12 +87,13 @@
     return hash >>> 0;
   };
 
+  // Muted mineral tones: deadline categories stay distinct without rainbow-like saturation.
   const DUE_PLANET_COLORS = {
-    overdue: 0xef4444, // Red
-    "near-3": 0xf97316, // Orange
-    "near-7": 0xfacc15, // Yellow
-    far: 0x22c55e,     // Green
-    none: 0x3b82f6,    // Blue (no due date)
+    overdue: 0xc0848b, // Dusty rose
+    "near-3": 0xc79b82, // Clay
+    "near-7": 0xc6b58a, // Sand
+    far: 0x8eafa2,     // Sage
+    none: 0x8b9fbd,    // Slate blue (no due date)
   };
 
   const PARENT_RADIUS_BY_PRIORITY = {
