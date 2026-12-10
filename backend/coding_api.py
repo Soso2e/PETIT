@@ -2,7 +2,7 @@
 import asyncio
 import json
 import time
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ConfigDict
 import os
@@ -11,6 +11,7 @@ import subprocess
 from typing import Literal
 
 from . import coding_jobs as jobs, setup_store as settings, setup_api, db, development_models, development_pc, development_threads
+from . import usage_window_start
 
 # Admin session, or an external agent token whose scope covers the request
 # (#597: the plain _admin dependency also rejected scoped coding:read tokens
@@ -189,6 +190,13 @@ def usage():
     jobs.ensure_schema()
     quotas = development_models.usage()
     return {"models": quotas, "providers": development_models.provider_usage(quotas)}
+
+
+@router.post("/usage/start-idle-windows", status_code=202,
+             dependencies=[Depends(setup_api._admin), Depends(setup_api._same_origin)])
+def start_idle_usage_windows(background_tasks: BackgroundTasks):
+    background_tasks.add_task(usage_window_start.run)
+    return {"accepted": True}
 
 
 @router.get("/activity")
