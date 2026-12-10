@@ -123,6 +123,33 @@ def test_cancellation_during_agent_keeps_edits(repository, monkeypatch):
     assert result["status"] == "cancelled" and Path(result["workspace"],"main.py").exists()
 
 
+def test_core_shutdown_during_agent_records_interruption(repository, monkeypatch):
+    job_id = jobs.create("shutdown", str(repository), "目的", "codex", approved=True)["job_id"]
+
+    def runtime(*args):
+        synthetic_agent(*args)
+        jobs.stop()
+        args[4]()
+        pytest.fail("Worker continued after Core shutdown")
+
+    monkeypatch.setattr(coding_agents, "run", runtime)
+    try:
+        assert jobs.pump()
+        result = jobs.get(job_id)
+        assert result["status"] == "interrupted"
+        assert not result["cancel_requested"]
+        assert "Coreの停止で中断" in result["error"]
+        assert (Path(result["workspace"]) / "main.py").read_text() == "VALUE = 2\n"
+        with db.get_connection() as connection:
+            phase = connection.execute(
+                "SELECT kind FROM coding_job_events WHERE job_id=? ORDER BY seq DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        assert phase["kind"] == "interrupted"
+    finally:
+        jobs._stop.clear()
+
+
 @pytest.mark.parametrize("name", ["../outside.py", ".git/config", "_private/note.md", ".env", ".env.production", "C:/outside.py", "file:stream"])
 def test_protected_paths_cannot_be_read_or_written(repository, name):
     with pytest.raises(ValueError):jobs.path_for(repository, name)
@@ -610,7 +637,7 @@ def test_restart_announces_the_interrupted_job(repository):
     finally:
         jobs.stop()
         jobs._stop.clear()
-    assert [item["title"] for item in _notices()] == ["開発ジョブ: 再起動で中断"]
+    assert [item["title"] for item in _notices()] == ["開発ジョブ: Core停止で中断"]
 
 
 def test_complete_ignores_unrelated_whitespace_after_head_advances(repository, client, monkeypatch):

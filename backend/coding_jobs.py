@@ -44,7 +44,7 @@ NOTICES = {
     "ready_for_review": "開発ジョブ: レビュー待ち",
     "checks_failed": "開発ジョブ: チェック失敗",
     "failed": "開発ジョブ: 失敗",
-    "interrupted": "開発ジョブ: 再起動で中断",
+    "interrupted": "開発ジョブ: Core停止で中断",
 }
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS coding_jobs (
@@ -1376,6 +1376,10 @@ def _pc_action_context(job):
     return "\n".join(lines)
 
 
+class CoreStopping(InterruptedError):
+    """The job was interrupted by Core shutdown."""
+
+
 def run_job(job_id):
     job = get(job_id)
     research = bool((job.get("selection") or {}).get("research"))
@@ -1390,7 +1394,10 @@ def run_job(job_id):
     checkout = None
     def check():
         current = get(job_id)
-        if _stop.is_set() or current["cancel_requested"]:raise InterruptedError("取消要求で停止しました。差分は保持しています。")
+        if current["cancel_requested"]:
+            raise InterruptedError("取消要求で停止しました。差分は保持しています。")
+        if _stop.is_set():
+            raise CoreStopping("Coreの停止で中断しました。差分は保持しています。")
         if time.monotonic() - started > config.CODING_JOB_TIMEOUT_SECONDS:
             raise ValueError("開発タスクの実行時間上限に達しました。「続きから再開」で同じ会話の続きを依頼できます。")
         data = settings.load()
@@ -1525,7 +1532,10 @@ def run_job(job_id):
         # Research jobs collect only the summary: no review gate.
         status = "waiting_approval" if pending else "completed" if research else "ready_for_review" if validation["ok"] else "checks_failed"
         finish(job_id, status, summary=summary, checks=validation)
-    except InterruptedError as exc:finish(job_id, "cancelled", error=str(exc))
+    except CoreStopping as exc:
+        finish(job_id, "interrupted", error=str(exc))
+    except InterruptedError as exc:
+        finish(job_id, "cancelled", error=str(exc))
     except Exception as exc:
         # Never expose CLI raw diagnostics, secret URLs or traceback content.
         from .lmstudio_client import LMStudioError
