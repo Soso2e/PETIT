@@ -1630,6 +1630,22 @@
     if (!item.permitted) return { status: "off", text: "無効" };
     if (item.authenticated === false) return { status: "unknown", text: "未認証" };
     if (item.five_hour == null && item.weekly == null) return { status: "unknown", text: "確認待ち" };
+    if (item.key === "claude_code") {
+      const snapshot = item.quota_snapshot;
+      const text = "残量 " + quotaText(snapshot || item);
+      const status = item.five_hour === 0 || item.weekly === 0 ? "limit" :
+        item.available && snapshot && Date.now() / 1000 - snapshot.updated_at < 300 ? "ok" : "unknown";
+      if (!snapshot) return { status, text };
+      const formatTime = (seconds) => new Date(seconds * 1000).toLocaleString("ja-JP", {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+      const source = snapshot.source === "statusline" ? "Claude Code" : "Claude 利用枠";
+      const details = [source + " · " + formatTime(snapshot.updated_at) + " 取得"];
+      if (snapshot.five_hour_resets_at) details.push("5時間 更新 " + formatTime(snapshot.five_hour_resets_at));
+      if (snapshot.weekly_resets_at) details.push("週次 更新 " + formatTime(snapshot.weekly_resets_at));
+      if (snapshot.limited) details.push("取得後に利用制限を検知");
+      return { status, text, details };
+    }
     const pct = (value) => (value == null ? "-" : value + "%");
     const text = "5h " + pct(item.five_hour) + " · 週 " + pct(item.weekly) + (item.estimated ? " 推定" : "");
     if (item.five_hour === 0 || item.weekly === 0) return { status: "limit", text };
@@ -1661,6 +1677,10 @@
       value.className = "development-usage-chip-value";
       value.textContent = summary.text;
       chip.append(head, value);
+      if (item.key === "claude_code") value.classList.add("development-usage-chip-detail");
+      for (const detail of summary.details || []) {
+        append(chip, "div", detail).className = "development-usage-chip-value development-usage-chip-detail";
+      }
       return chip;
     });
     host.replaceChildren(...chips);

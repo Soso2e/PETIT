@@ -159,6 +159,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.development-usage-chip-detail {
+  white-space: normal;
+}
 @media (max-width: 680px) {
   .development-usage-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

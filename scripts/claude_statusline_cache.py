@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -35,7 +36,7 @@ def _clamp_remaining(used_value) -> int | None:
         num = float(used_value)
     except (TypeError, ValueError):
         return None
-    if num != num:
+    if not math.isfinite(num) or not 0 <= num <= 100:
         return None
     return max(0, min(100, 100 - round(num)))
 
@@ -96,6 +97,7 @@ def update_cache_from_payload(payload: dict, cache_file: Path | None = None, now
     }
     if existing.get("last_oauth_attempt_at"):
         record["last_oauth_attempt_at"] = existing["last_oauth_attempt_at"]
+        record["oauth_failed"] = bool(existing.get("oauth_failed"))
     _atomic_write_json(target, record)
     return record
 
