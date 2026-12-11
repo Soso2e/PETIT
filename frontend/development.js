@@ -1630,6 +1630,59 @@
     if (!item.permitted) return { status: "off", text: "無効" };
     if (item.authenticated === false) return { status: "unknown", text: "未認証" };
     if (item.five_hour == null && item.weekly == null) return { status: "unknown", text: "確認待ち" };
+    if (item.key === "claude_code") {
+      const snapshot = item.quota_snapshot;
+      const formatTime = (seconds) => new Date(seconds * 1000).toLocaleString("ja-JP", {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+      const errorLabel = (code) => ({
+        rate_limited: "レート制限(429)",
+        auth_expired: "認証期限切れ(401)",
+        no_token: "認証情報なし",
+        network_error: "通信エラー",
+        server_error: "サーバーエラー",
+        invalid_response: "応答形式エラー",
+      }[code] || code || "取得エラー");
+      if (item.estimated) {
+        const text = "推定 " + quotaText({ five_hour: item.five_hour, weekly: item.weekly });
+        const status = item.five_hour === 0 || item.weekly === 0 ? "limit" : "unknown";
+        const details = [];
+        if (snapshot?.state === "error") {
+          const at = snapshot.last_attempt_at ? " · " + formatTime(snapshot.last_attempt_at) : "";
+          details.push("実測取得失敗（" + errorLabel(snapshot.error) + "）" + at);
+        } else if (snapshot?.state === "expired") {
+          details.push("実測期限切れ");
+        } else {
+          details.push("実測未取得（PETIT内推定を表示）");
+        }
+        if (snapshot?.last_snapshot?.updated_at) {
+          const prev = snapshot.last_snapshot;
+          details.push("前回実測 " + formatTime(prev.updated_at) + "（5時間 " +
+            (prev.five_hour == null ? "-" : prev.five_hour + "%") + " / 週次 " +
+            (prev.weekly == null ? "-" : prev.weekly + "%") + "）");
+        }
+        if (snapshot?.limited) details.push("利用制限を検知");
+        return { status, text, details };
+      }
+      const text = "残量 " + quotaText(snapshot || item);
+      const isFresh = snapshot && snapshot.updated_at && !snapshot.stale && (Date.now() / 1000 - snapshot.updated_at < 300);
+      const status = item.five_hour === 0 || item.weekly === 0 ? "limit" :
+        (item.available && isFresh ? "ok" : "unknown");
+      if (!snapshot || !snapshot.updated_at) return { status, text };
+      const source = snapshot.source === "statusline" ? "Claude Code" : "Claude OAuth";
+      const freshness = snapshot.stale ? "（やや古い）" : "";
+      const details = [source + " · " + formatTime(snapshot.updated_at) + " 取得" + freshness];
+      if (snapshot.five_hour_resets_at) details.push("5時間 更新 " + formatTime(snapshot.five_hour_resets_at));
+      if (snapshot.weekly_resets_at) details.push("週次 更新 " + formatTime(snapshot.weekly_resets_at));
+      if (snapshot.model_limits && typeof snapshot.model_limits === "object") {
+        const modelParts = Object.entries(snapshot.model_limits)
+          .filter(([, win]) => win && win.remaining_percent != null)
+          .map(([name, win]) => name + " " + win.remaining_percent + "%");
+        if (modelParts.length) details.push("モデル別 週次 " + modelParts.join(" / "));
+      }
+      if (snapshot.limited) details.push("取得後に利用制限を検知");
+      return { status, text, details };
+    }
     const pct = (value) => (value == null ? "-" : value + "%");
     const text = "5h " + pct(item.five_hour) + " · 週 " + pct(item.weekly) + (item.estimated ? " 推定" : "");
     if (item.five_hour === 0 || item.weekly === 0) return { status: "limit", text };
@@ -1661,6 +1714,10 @@
       value.className = "development-usage-chip-value";
       value.textContent = summary.text;
       chip.append(head, value);
+      if (item.key === "claude_code") value.classList.add("development-usage-chip-detail");
+      for (const detail of summary.details || []) {
+        append(chip, "div", detail).className = "development-usage-chip-value development-usage-chip-detail";
+      }
       return chip;
     });
     host.replaceChildren(...chips);

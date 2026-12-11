@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -35,7 +36,7 @@ def _clamp_remaining(used_value) -> int | None:
         num = float(used_value)
     except (TypeError, ValueError):
         return None
-    if num != num:
+    if not math.isfinite(num) or not 0 <= num <= 100:
         return None
     return max(0, min(100, 100 - round(num)))
 
@@ -76,6 +77,16 @@ def update_cache_from_payload(payload: dict, cache_file: Path | None = None, now
     if five is None:
         return None
     seven = _normalize_window(limits.get("seven_day"))
+    model_limits = {}
+    for raw_key, model_name in (
+        ("seven_day_opus", "opus"),
+        ("seven_day_sonnet", "sonnet"),
+        ("opus", "opus"),
+        ("sonnet", "sonnet"),
+    ):
+        norm = _normalize_window(limits.get(raw_key))
+        if norm is not None:
+            model_limits[model_name] = norm
 
     target = cache_file or _cache_path()
     existing = {}
@@ -94,6 +105,8 @@ def update_cache_from_payload(payload: dict, cache_file: Path | None = None, now
         "five_hour": five,
         "seven_day": seven,
     }
+    if model_limits:
+        record["model_limits"] = model_limits
     if existing.get("last_oauth_attempt_at"):
         record["last_oauth_attempt_at"] = existing["last_oauth_attempt_at"]
     _atomic_write_json(target, record)
