@@ -39,4 +39,4 @@ Concept §4 のExecutor順位（Antigravity CLI ＞ Codex ＞ **Claude Code** �
 | 実Chromiumでの設定画面（診断・モデル候補保存・接続順・切断） | 確認済み（`scripts/test-setup-ui.cjs` の該当部分。agy未導入の後半は未実施） |
 | Windows / macOS の実端末、本人アカウントでのログイン・利用枠 | **未確認** |
 | 自作アプリから呼び出す使い方の契約上の扱い | **未確認**（Concept §10） |
-| 利用枠の残量 | Develop のモデル選択では `statusLine` フックのキャッシュ（`scripts/claude_statusline_cache.py`、5分以内ならAPI呼び出しなし）＋ 5分間隔・失敗時指数バックオフ付き OAuth API フォールバックで実測値（5時間・週次・モデル別制限・リセット時刻）を取得し、取得時刻・取得元・鮮度を表示する。未取得・期限切れ時は PETIT 内の実行回数から推定表示し、未取得を 0% として扱わない。会話 Executor の `total_cost_usd` は目安として記録するだけで請求額ではない |
+| 利用枠の残量 | Develop のモデル選択では `statusLine` フックのキャッシュ（`scripts/claude_statusline_cache.py`、5分以内ならAPI呼び出しなし）＋ 5分間隔・失敗時指数バックオフ付き OAuth API フォールバックで実測値（5時間・週次・モデル別制限・リセット時刻）を取得し、取得時刻・取得元・鮮度を表示する。認証情報なしの後に有効なCLI認証が戻った場合は、次の取得で再試行する。未取得・期限切れ時は PETIT 内の実行回数から推定表示し、未取得を 0% として扱わない。会話 Executor の `total_cost_usd` は目安として記録するだけで請求額ではない |

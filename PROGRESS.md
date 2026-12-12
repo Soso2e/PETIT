@@ -10,6 +10,8 @@
 
 ## 次の判断に関わる未確認事項
 
+- **Claude Codeの利用枠の復旧表示**（[#666](https://github.com/Soso2e/PETIT/issues/666)）。認証情報なしの待機中に、このPCの有効なCLIログインで即時に再取得できることを隔離キャッシュで確認した。反映後、稼働中のDevelop画面で実測表示への復帰を確認する。
+
 - **起動時の5時間枠開始**（[#662](https://github.com/Soso2e/PETIT/issues/662)）。AntigravityのClaude/GPT共有枠は、実CLIで未開始から5時間後のリセット時刻が出ることを確認した。Codexは未開始の状態で送信前後を確認する。Claude Codeは利用量を読める有効なCLI認証で同様に確認する。
 
 - **Coreの再起動**。Windowsの隔離Coreで、「More」と管理者設定の両方から、通常モード（0）へのプロセス交代と同じブラウザ画面での復旧表示を確認した。このPCの稼働環境でもローカル・Tailscale経由で「More」のボタン表示を確認済み。Tailscale経由でボタンを押した際の復旧表示、Coreに管理されたDiscord Botのプロセス交代とメッセージ応答、次回Windowsログオン時の起動を確認する。Discord Botの交代と開発時の自動リロードで継続することは合成テストで確認する。[#526](https://github.com/Soso2e/PETIT/issues/526)。
