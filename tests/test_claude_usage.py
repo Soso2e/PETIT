@@ -180,6 +180,31 @@ def test_oauth_fallback_cooldown_and_exponential_backoff(monkeypatch, tmp_path):
     assert fail_mock.call_count == 0
 
 
+def test_oauth_retries_after_login_without_waiting_for_missing_token_backoff(monkeypatch, tmp_path):
+    monkeypatch.setenv("PETIT_CLAUDE_USAGE_CACHE_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    now = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc).timestamp()
+    fetch = Mock(return_value=(None, "rate_limited", None))
+    monkeypatch.setattr(claude_usage, "_fetch_oauth_usage", fetch)
+
+    assert claude_usage.get_measured_usage(now=now) is None
+    assert claude_usage.get_measured_usage(now=now + 301) is None
+    assert claude_usage.get_cache_diagnostics(now=now + 301)["error"] == "no_token"
+    assert claude_usage.get_measured_usage(now=now + 302) is None
+    fetch.assert_not_called()
+
+    (tmp_path / ".credentials.json").write_text(json.dumps({
+        "claudeAiOauth": {"accessToken": "test-token", "expiresAt": (now + 3600) * 1000},
+    }), encoding="utf-8")
+    assert claude_usage.get_measured_usage(now=now + 303) is None
+    fetch.assert_called_once_with("test-token")
+    diag = claude_usage.get_cache_diagnostics(now=now + 303)
+    assert diag["error"] == "rate_limited"
+    assert diag["backoff_until"] == now + 303 + claude_usage.OAUTH_BACKOFF_SCHEDULE[0]
+    assert claude_usage.get_measured_usage(now=now + 304) is None
+    fetch.assert_called_once()
+
+
 def test_claude_probe_uses_measured_usage_model_limits_and_falls_back_to_estimate(monkeypatch):
     monkeypatch.setattr(models.claude_code_brain, "auth_status", lambda: {"authentication": "logged_in", "subscription": True})
     monkeypatch.setattr(models.claude_usage, "get_measured_usage", lambda: {

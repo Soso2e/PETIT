@@ -390,12 +390,21 @@ def _try_oauth_fallback(now_ts: float) -> dict | None:
         existing = _load_json(path)
         last_attempt = _parse_timestamp(existing.get("last_oauth_attempt_at"))
         backoff_until = _parse_timestamp(existing.get("oauth_backoff_until"))
-        if backoff_until is not None and now_ts < backoff_until:
+        waiting = (backoff_until is not None and now_ts < backoff_until) or (
+            last_attempt is not None and now_ts - last_attempt < OAUTH_MIN_INTERVAL_SECONDS
+        )
+        if waiting and existing.get("oauth_error") != "no_token":
             return None
-        if last_attempt is not None and now_ts - last_attempt < OAUTH_MIN_INTERVAL_SECONDS:
-            return None
-
         token = _read_oauth_token(now_ts)
+        if waiting and not token:
+            return None
+        if token and existing.get("oauth_error") == "no_token":
+            # A local credential failure ends as soon as login is restored.
+            # Reserve this attempt under the lock before making the network request.
+            existing.pop("oauth_error", None)
+            existing.pop("oauth_backoff_until", None)
+            existing["oauth_failed"] = False
+            existing["oauth_consecutive_failures"] = 0
         if not token and _read_oauth_token(now_ts, allow_expired=True):
             if _refresh_oauth_token():
                 token = _read_oauth_token(now_ts)
