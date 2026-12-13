@@ -82,6 +82,11 @@ class JobGoalUpdate(BaseModel):
     goal: str = Field(min_length=1, max_length=8000)
 
 
+class JobCompleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(default="", max_length=1000)
+
+
 def call(function, *args, **kwargs):
     try:return function(*args, **kwargs)
     except jobs.JobConflictError as exc:
@@ -415,9 +420,24 @@ def diff(job_id: str):
     return {"files": visible_files, "diff": text[:100000], "truncated": len(text) > 100000, "entries": entries}
 
 
-@router.post("/jobs/{job_id}/complete", dependencies=[Depends(setup_api._same_origin)])
-def complete(job_id: str):
-    return call(jobs.complete_job, job_id)
+@router.post("/jobs/{job_id}/complete", dependencies=[Depends(setup_api._same_origin_or_agent_token)])
+def complete(job_id: str, request: Request, payload: JobCompleteRequest | None = None):
+    record = setup_api._agent_token_record(request)
+    reviewed_by = f"agent:{record['agent_name']}" if record else "admin"
+    reason = payload.reason if payload else ""
+    if record is not None:
+        request.state.agent_audit_detail = f"complete_job={job_id}"
+    return call(jobs.complete_job, job_id, reason=reason, reviewed_by=reviewed_by)
+
+
+@router.post("/jobs/{job_id}/sync-pr", dependencies=[Depends(setup_api._same_origin_or_agent_token)])
+def sync_pr(job_id: str):
+    return call(jobs.sync_job_pr, job_id)
+
+
+@router.post("/jobs/sync-prs", dependencies=[Depends(setup_api._same_origin_or_agent_token)])
+def sync_prs():
+    return {"transitioned": jobs.sync_merged_prs()}
 
 
 @router.post("/jobs/{job_id}/merge", dependencies=[Depends(setup_api._same_origin)])

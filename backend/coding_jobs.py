@@ -28,7 +28,9 @@ _stop = threading.Event()
 _wakeup = threading.Event()
 _worker = None
 _job_threads: dict[str, threading.Thread] = {}
-TERMINAL = {"completed", "failed", "cancelled", "interrupted", "ready_for_review", "checks_failed"}
+TERMINAL = {"completed", "failed", "cancelled", "interrupted", "ready_for_review", "merged_for_review", "checks_failed"}
+REVIEWABLE_STATUSES = {"ready_for_review", "merged_for_review", "checks_failed", "interrupted"}
+PR_SYNC_INTERVAL_SECONDS = 60.0
 # Research jobs (#602): read-only investigation delegated via
 # delegate_coding_task(research=true). They run in an isolated clone of
 # HEAD, never create a branch, skip static checks and finish as
@@ -42,6 +44,7 @@ _is_reserved = getattr(os.path, "isreserved", lambda value: Path(value).is_reser
 NOTICES = {
     "waiting_approval": "開発ジョブの確認が必要です",
     "ready_for_review": "開発ジョブ: レビュー待ち",
+    "merged_for_review": "開発ジョブ: マージ済み・レビュー待ち",
     "checks_failed": "開発ジョブ: チェック失敗",
     "failed": "開発ジョブ: 失敗",
     "interrupted": "開発ジョブ: Core停止で中断",
@@ -52,6 +55,7 @@ CREATE TABLE IF NOT EXISTS coding_jobs (
  project_id TEXT, repository TEXT NOT NULL, base_commit TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
  goal TEXT NOT NULL, status TEXT NOT NULL, workspace TEXT, branch TEXT, summary TEXT NOT NULL DEFAULT '',
  checks_json TEXT NOT NULL DEFAULT '{}', error TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
+ review_note TEXT NOT NULL DEFAULT '', reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS coding_job_events (
@@ -129,10 +133,23 @@ def _migrate_task_id_nullable(connection):
         connection.execute("PRAGMA foreign_keys = ON")
 
 
+def _ensure_review_columns(connection) -> None:
+    db._ensure_columns(
+        connection,
+        "coding_jobs",
+        {
+            "review_note": "TEXT NOT NULL DEFAULT ''",
+            "reviewed_by": "TEXT NOT NULL DEFAULT ''",
+            "reviewed_at": "TEXT",
+        },
+    )
+
+
 def ensure_schema():
     with _lock, db.get_connection() as connection:
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='coding_pc_actions'").fetchone():
             _migrate_task_id_nullable(connection)
+            _ensure_review_columns(connection)
             connection.execute(SESSION_SCHEMA)
             connection.execute(HEAD_SCHEMA)
             development_pc.ensure_schema(connection)
@@ -141,6 +158,7 @@ def ensure_schema():
             connection.executescript(SCHEMA + SESSION_SCHEMA + HEAD_SCHEMA)
             development_pc.ensure_schema(connection)
             _migrate_task_id_nullable(connection)
+            _ensure_review_columns(connection)
             return
         if db._transaction.get() is not None:
             raise ValueError("開発タスク画面を開いて初期化してください。")
@@ -151,6 +169,7 @@ def ensure_schema():
                 if destination.execute("PRAGMA quick_check").fetchone()[0] != "ok":raise ValueError("backup_check_failed")
         connection.executescript(SCHEMA + SESSION_SCHEMA + HEAD_SCHEMA + development_pc.ACTION_SCHEMA)
         _migrate_task_id_nullable(connection)
+        _ensure_review_columns(connection)
 
 
 class GitCommandError(ValueError):
@@ -326,7 +345,7 @@ def active_execution_counts() -> dict[str, int]:
     that are not cancel-requested are committed to the dispatcher, which
     claims them in order — a restart would race the claim. Decision-
     waiting states (``proposed``, ``waiting_approval``,
-    ``ready_for_review``, ``checks_failed``) run nothing and survive a
+    ``ready_for_review``, ``merged_for_review``, ``checks_failed``) run nothing and survive a
     restart untouched, so they do not count. Like ``activity_summary``,
     an uninitialized database counts as zero instead of initializing.
     """
@@ -640,22 +659,39 @@ def _has_github_origin(workspace) -> bool:
     return "github.com" in origin.lower()
 
 
-def detect_open_pr(workspace, summary: str = "") -> dict | None:
-    """Detect an open GitHub PR for the job workspace or summary URL."""
+def detect_pr_status(
+    workspace,
+    summary: str = "",
+    *,
+    pr_target: str | int | None = None,
+    branch: str = "",
+) -> dict | None:
+    """Detect an open or merged GitHub PR for the job workspace, branch, or summary URL."""
     if not workspace or not shutil.which("gh"):
         return None
     path = Path(workspace)
     if not path.exists() or not _has_github_origin(path):
         return None
-    targets: list[str | None] = [None]
+    targets: list[str | None] = []
+    if pr_target is not None and str(pr_target).strip():
+        targets.append(str(pr_target).strip())
+    if branch and branch.strip():
+        targets.append(branch.strip())
+    targets.append(None)
     urls = _PR_URL_RE.findall(summary or "")
     if urls:
         targets.append(urls[-1])
-    for target in targets:
+    seen: set[str | None] = set()
+    unique_targets: list[str | None] = []
+    for t in targets:
+        if t not in seen:
+            seen.add(t)
+            unique_targets.append(t)
+    for target in unique_targets:
         args = ["pr", "view"]
         if target:
             args.append(target)
-        args.extend(["--json", "number,url,state,headRefName,baseRefName,isDraft"])
+        args.extend(["--json", "number,url,state,headRefName,baseRefName,isDraft,mergedAt"])
         try:
             raw = _gh(path, *args, timeout=20.0)
             data = json.loads(raw)
@@ -666,19 +702,30 @@ def detect_open_pr(workspace, summary: str = "") -> dict | None:
         state = str(data.get("state") or "").upper()
         head_ref = str(data.get("headRefName") or "")
         base_ref = str(data.get("baseRefName") or "")
-        if state != "OPEN" or not data.get("url") or not data.get("number"):
+        if state not in {"OPEN", "MERGED"} or not data.get("url") or not data.get("number"):
             continue
         if head_ref and base_ref and head_ref == base_ref:
             continue
-        return {
+        info: dict = {
             "number": int(data["number"]),
             "url": str(data["url"]),
-            "state": "OPEN",
+            "state": state,
             "head_ref": head_ref,
             "base_ref": base_ref,
-            "is_draft": bool(data.get("isDraft")),
-            "merge_ready": True,
+            "is_draft": bool(data.get("isDraft")) if state == "OPEN" else False,
+            "merge_ready": state == "OPEN",
         }
+        if state == "MERGED" and data.get("mergedAt"):
+            info["merged_at"] = str(data["mergedAt"])
+        return info
+    return None
+
+
+def detect_open_pr(workspace, summary: str = "") -> dict | None:
+    """Detect an open GitHub PR for the job workspace or summary URL."""
+    info = detect_pr_status(workspace, summary)
+    if info and info.get("state") == "OPEN":
+        return info
     return None
 
 
@@ -691,13 +738,94 @@ def mark_task_done(job: dict) -> None:
             )
 
 
-def complete_job(job_id: str) -> dict:
+def mark_pr_merged(job_id: str, pr: dict) -> dict:
+    """Transition a review-pending/failed/interrupted job to merged_for_review without closing it."""
     job = get(job_id)
-    if job["status"] != "ready_for_review":
-        raise JobConflictError("静的チェック成功後のレビュー待ちタスクだけ完了にできます。")
+    if job["status"] not in {"ready_for_review", "checks_failed", "interrupted"}:
+        return job
+    checks_data = {**job["checks"], "tests": job["tests"]}
+    merged_pr = {**(pr or {}), "state": "MERGED", "merge_ready": False}
+    merged_pr.pop("merge_error", None)
+    checks_data["pr"] = merged_pr
+    with db.write_transaction() as connection:
+        cursor = connection.execute(
+            "UPDATE coding_jobs SET status='merged_for_review', cancel_requested=0, checks_json=?, updated_at=? "
+            "WHERE id=? AND status IN ('ready_for_review', 'checks_failed', 'interrupted')",
+            (json.dumps(checks_data, ensure_ascii=False), db.now_iso(), job_id),
+        )
+        if cursor.rowcount != 1:
+            return get(job_id)
+    event(job_id, "pr_merged", str(merged_pr.get("url") or ""))
+    event(job_id, "merged_for_review", str(merged_pr.get("url") or ""))
+    notify(job_id, "merged_for_review")
+    return get(job_id)
+
+
+def sync_job_pr(job_id: str) -> dict:
+    """Check GitHub PR state for a single unclosed job and move to merged_for_review if merged."""
+    job = get(job_id)
+    if job["status"] not in {"ready_for_review", "checks_failed", "interrupted"}:
+        return job
+    workspace = job.get("workspace") or job.get("repository")
+    pr = job.get("pr") or {}
+    pr_target = pr.get("number") or pr.get("url")
+    detected = detect_pr_status(
+        workspace,
+        job.get("summary") or "",
+        pr_target=pr_target,
+        branch=job.get("branch") or "",
+    )
+    if detected and detected.get("state") == "MERGED":
+        return mark_pr_merged(job_id, detected)
+    return job
+
+
+def sync_merged_prs(limit: int = 50) -> list[str]:
+    """Scan recent unclosed jobs and mark those whose PR has been merged as merged_for_review."""
+    if not shutil.which("gh"):
+        return []
+    with db.get_connection() as connection:
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='coding_jobs'"
+        ).fetchone():
+            return []
+        rows = connection.execute(
+            "SELECT id FROM coding_jobs "
+            "WHERE status IN ('ready_for_review', 'checks_failed', 'interrupted') "
+            "ORDER BY updated_at DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),),
+        ).fetchall()
+    transitioned: list[str] = []
+    for row in rows:
+        try:
+            updated = sync_job_pr(row["id"])
+            if updated["status"] == "merged_for_review":
+                transitioned.append(row["id"])
+        except Exception:
+            log.debug("Failed to sync PR status for job=%s", row["id"], exc_info=True)
+    return transitioned
+
+
+def complete_job(job_id: str, *, reason: str = "", reviewed_by: str = "") -> dict:
+    job = get(job_id)
+    if job["status"] not in REVIEWABLE_STATUSES:
+        raise JobConflictError("レビュー待ち・チェック失敗・中断のタスクだけレビュー完了にできます。")
+    note = str(reason or "").strip()[:1000]
+    reviewer = str(reviewed_by or "").strip()[:200] or "admin"
+    reviewed_at = db.now_iso()
     validation = {**job["checks"], "tests": job["tests"]}
-    finish(job_id, "completed", summary=job["summary"], checks=validation)
+    with db.write_transaction() as connection:
+        cursor = connection.execute(
+            "UPDATE coding_jobs SET status='completed', checks_json=?, review_note=?, reviewed_by=?, reviewed_at=?, updated_at=? "
+            "WHERE id=? AND status IN ('ready_for_review', 'merged_for_review', 'checks_failed', 'interrupted')",
+            (json.dumps(validation, ensure_ascii=False), note, reviewer, reviewed_at, reviewed_at, job_id),
+        )
+        if cursor.rowcount != 1:
+            raise JobConflictError("タスクの状態が変更されたためレビュー完了にできません。")
+    detail = f"by={reviewer}" + (f" / {note}" if note else "")
+    event(job_id, "completed", detail)
     mark_task_done(job)
+    notify(job_id, "completed")
     return get(job_id)
 
 
@@ -845,7 +973,7 @@ def start_merge_after_ci(job_id: str) -> dict:
 
 def finish(job_id, status, *, summary="", checks=None, error=None):
     with db.write_transaction() as connection:
-        if status in {"ready_for_review", "checks_failed", "waiting_approval"}:
+        if status in {"ready_for_review", "merged_for_review", "checks_failed", "waiting_approval"}:
             row = connection.execute("SELECT cancel_requested FROM coding_jobs WHERE id=?", (job_id,)).fetchone()
             if row and row[0]:status = "cancelled"
         connection.execute("UPDATE coding_jobs SET status=?,summary=?,checks_json=?,error=?,updated_at=? WHERE id=?",
@@ -1526,11 +1654,18 @@ def run_job(job_id):
             validation["tests"] = "not_verified"
         pending = pc and any(action["status"] == "proposed" for action in get(job_id)["actions"])
         if not pc and not research and validation["ok"]:
-            pr_info = detect_open_pr(workspace, summary)
+            pr_info = detect_pr_status(workspace, summary, branch=job.get("branch") or "")
             if pr_info:
                 validation["pr"] = pr_info
         # Research jobs collect only the summary: no review gate.
-        status = "waiting_approval" if pending else "completed" if research else "ready_for_review" if validation["ok"] else "checks_failed"
+        pr_merged = isinstance(validation.get("pr"), dict) and validation["pr"].get("state") == "MERGED"
+        status = (
+            "waiting_approval" if pending
+            else "completed" if research
+            else "merged_for_review" if (validation["ok"] and pr_merged)
+            else "ready_for_review" if validation["ok"]
+            else "checks_failed"
+        )
         finish(job_id, status, summary=summary, checks=validation)
     except CoreStopping as exc:
         finish(job_id, "interrupted", error=str(exc))
@@ -1647,11 +1782,19 @@ def start():
     _stop.clear()
     _wakeup.clear()
     def loop():
+        last_pr_sync = 0.0
         while not _stop.is_set():
             try:
                 dispatch()
             except Exception:
                 log.exception("Coding job dispatcher loop failed")
+            now_mono = time.monotonic()
+            if now_mono - last_pr_sync >= PR_SYNC_INTERVAL_SECONDS:
+                last_pr_sync = now_mono
+                try:
+                    sync_merged_prs()
+                except Exception:
+                    log.exception("Coding job PR sync failed")
             _wakeup.wait(.5)
             _wakeup.clear()
     _worker = threading.Thread(target=loop, name="petit-coding-jobs", daemon=True)

@@ -1086,3 +1086,86 @@ def test_ci_merge_restores_review_on_ci_failure_and_rejects_without_pr(isolated,
     assert failed_notice["category"] == "development"
     assert failed_notice["title"] == "開発ジョブ: CI失敗のためマージできませんでした"
     assert "pytest" in failed_notice["body"]
+
+
+def test_sync_merged_prs_moves_unclosed_jobs_to_merged_for_review_without_closing(isolated, development_quota, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings.update({"coding_roots": [str(repo)]})
+    monkeypatch.setattr(jobs.shutil, "which", lambda name: "gh" if name == "gh" else None)
+    monkeypatch.setattr(jobs, "_has_github_origin", lambda workspace: True)
+
+    pr_open = {"number": 185, "url": "https://github.com/Soso2e/PETIT/pull/185", "state": "OPEN", "head_ref": "feat/a", "base_ref": "main", "is_draft": False, "merge_ready": True}
+    j_review = jobs.create_development("sync-pr-1", str(repo), "Review job", direct=True)
+    j_failed = jobs.create_development("sync-pr-2", str(repo), "Failed checks job", direct=True)
+    j_interrupted = jobs.create_development("sync-pr-3", str(repo), "Interrupted job", direct=True)
+    for jid, status, extra_checks in [
+        (j_review["id"], "ready_for_review", {"ok": True, "tests": "not_verified", "pr": pr_open}),
+        (j_failed["id"], "checks_failed", {"ok": False, "tests": "not_verified"}),
+        (j_interrupted["id"], "interrupted", {"ok": True, "tests": "not_verified"}),
+    ]:
+        with db.write_transaction() as connection:
+            connection.execute("UPDATE coding_jobs SET workspace=?, branch='feat/a' WHERE id=?", (str(repo), jid))
+        jobs.finish(jid, status, summary="PR https://github.com/Soso2e/PETIT/pull/185", checks=extra_checks)
+
+    def fake_gh_merged(workspace, *args, **kwargs):
+        if args[:2] == ("pr", "view"):
+            return json.dumps({
+                "number": 185,
+                "url": "https://github.com/Soso2e/PETIT/pull/185",
+                "state": "MERGED",
+                "headRefName": "feat/a",
+                "baseRefName": "main",
+                "isDraft": False,
+                "mergedAt": "2026-12-13T10:00:00Z",
+            })
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    monkeypatch.setattr(jobs, "_gh", fake_gh_merged)
+    transitioned = jobs.sync_merged_prs()
+    assert set(transitioned) == {j_review["id"], j_failed["id"], j_interrupted["id"]}
+
+    for jid in (j_review["id"], j_failed["id"], j_interrupted["id"]):
+        loaded = jobs.get(jid)
+        assert loaded["status"] == "merged_for_review"
+        assert loaded["pr"]["state"] == "MERGED"
+        assert loaded["merge_ready"] is False
+        assert loaded["reviewed_at"] is None
+
+
+def test_complete_job_from_all_reviewable_statuses_records_note_and_actor(client, isolated, development_quota, tmp_path):
+    admin(client)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings.update({"coding_roots": [str(repo)]})
+
+    cases = [
+        ("ready_for_review", "レビュー確認済み"),
+        ("merged_for_review", "PR #185マージ・PC反映まで確認済み"),
+        ("checks_failed", "調査報告のみ完了済みのためクローズ"),
+        ("interrupted", "手動で作業引き継ぎ済み"),
+    ]
+    for idx, (status, reason) in enumerate(cases):
+        job = jobs.create_development(f"complete-case-{idx}", str(repo), f"Goal {idx}", direct=True)
+        jobs.finish(job["id"], status, summary="Done", checks={"ok": status != "checks_failed", "tests": "not_verified"})
+        res = client.post(f"/api/coding/jobs/{job['id']}/complete", json={"reason": reason})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "completed"
+        assert body["review_note"] == reason
+        assert body["reviewed_by"] == "admin"
+        assert body["reviewed_at"]
+
+    # Backward compatibility: empty POST body works for Web UI
+    j_ui = jobs.create_development("complete-case-ui", str(repo), "UI complete", direct=True)
+    jobs.finish(j_ui["id"], "ready_for_review", summary="Done", checks={"ok": True, "tests": "not_verified"})
+    res_ui = client.post(f"/api/coding/jobs/{j_ui['id']}/complete")
+    assert res_ui.status_code == 200
+    assert res_ui.json()["status"] == "completed"
+    assert res_ui.json()["reviewed_by"] == "admin"
+
+    # Non-reviewable statuses still fail with 409
+    j_running = jobs.create_development("complete-case-running", str(repo), "Running", direct=True)
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET status='running' WHERE id=?", (j_running["id"],))
+    assert client.post(f"/api/coding/jobs/{j_running['id']}/complete", json={"reason": "nope"}).status_code == 409

@@ -165,6 +165,11 @@ risk 判定は既存設計に従う。たとえば `create_task` は `low_risk_w
 
 結果の取得は従来の読み取り経路のまま: `GET /api/coding/jobs` / `GET /api/coding/jobs/{id}`（`coding:read`）で summary / checks / tests / branch が読める。リポジトリ・provider・モデルの一覧は `GET /api/coding/config`（`coding:read`）。
 
+### レビュー完了・PRマージ同期（`coding:write`）
+
+- PRが外部でマージされた開発ジョブ（`ready_for_review` / `checks_failed` / `interrupted`）は自動クローズせず `merged_for_review`（マージ済み・レビュー待ち）へ遷移する（定期同期または `POST /api/coding/jobs/{job_id}/sync-pr` / `POST /api/coding/jobs/sync-prs`）。
+- 外部エージェントは `complete_coding_task` ツール（`POST /api/agent/tools/complete_coding_task`）または `POST /api/coding/jobs/{job_id}/complete`（ともに `coding:write` スコープ）で `ready_for_review` / `merged_for_review` / `checks_failed` / `interrupted` のジョブを理由メモ（`reason`）付きで `completed` に閉じられる。実施者（`reviewed_by = "agent:<agent_name>"`）と日時（`reviewed_at`）、メモ（`review_note`）がジョブに記録される。
+
 ### リポジトリ許可リスト（委任の安全弁）
 
 - トークンごとに `allowed_repositories`（解決済みの絶対パス配列）を持つ。**管理APIでのみ**設定でき、トークン側からは変更できない。発行時は登録名でも指定でき、保存されるのは解決済みのルートパス。

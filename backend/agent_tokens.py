@@ -190,6 +190,7 @@ TOOL_SCOPES: dict[str, str] = {
     "propose_development_job": "coding:write",
     "delegate_coding_task": "coding:write",
     "add_coding_repository": "coding:write",
+    "complete_coding_task": "coding:write",
     "cancel_coding_task": "coding:write",
     # background jobs (start; cancellation has no Tool, see REST rule below)
     "delegate_background_research": "jobs:write",
@@ -359,6 +360,13 @@ def required_scope_for(method: str, path: str) -> str | None:
         return "conversations:write"
     if method == "POST" and path.startswith("/api/agent-tasks/") and path.endswith("/cancel"):
         return "jobs:write"
+    if method == "POST" and path.startswith("/api/coding/jobs/") and path.endswith("/complete"):
+        return "coding:write"
+    if method == "POST" and (
+        path == "/api/coding/jobs/sync-prs"
+        or (path.startswith("/api/coding/jobs/") and path.endswith("/sync-pr"))
+    ):
+        return "coding:write"
     return None
 
 
@@ -637,6 +645,15 @@ def thread_token_id(thread_id: str) -> int | None:
         return None
     suffix = text[len(_AGENT_THREAD_PREFIX):]
     return int(suffix) if suffix.isdigit() else None
+
+
+def thread_agent_name(thread_id: str) -> str | None:
+    """Agent name bound to an external-agent Thread id, or None."""
+    token_id = thread_token_id(thread_id)
+    if token_id is None:
+        return None
+    record = active_record(token_id)
+    return str(record["agent_name"]) if record and record.get("agent_name") else None
 
 
 def active_record(token_id: int) -> dict[str, Any] | None:

@@ -197,6 +197,35 @@ def list_development_threads(repository: str | None = None, limit: int = 10):
     return {"threads": items}
 
 
+@tool(
+    name="complete_coding_task",
+    description="レビュー待ち（ready_for_review / merged_for_review）・チェック失敗（checks_failed）・中断（interrupted）の開発ジョブにレビュー完了の理由メモを記録して閉じる。",
+    parameters={
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "string", "minLength": 1, "maxLength": 200},
+            "reason": {
+                "type": "string",
+                "maxLength": 1000,
+                "description": "レビュー完了の理由メモ（例: 「PR #185マージ確認」「反映まで確認済み」）",
+            },
+        },
+        "required": ["job_id"],
+        "additionalProperties": False,
+    },
+    risk="low_risk_write",
+)
+def complete_coding_task(job_id: str, reason: str = ""):
+    _, thread_id = request_context.current_ids()
+    reviewed_by = "admin"
+    if thread_id:
+        from .. import agent_tokens
+        agent_name = agent_tokens.thread_agent_name(thread_id)
+        if agent_name:
+            reviewed_by = f"agent:{agent_name}"
+    return jobs.complete_job(job_id, reason=reason, reviewed_by=reviewed_by)
+
+
 @tool(name="cancel_coding_task", description="実行中または待機中の開発タスクへ取消要求を出す。実行済み変更と専用コピーは保持する。",
       parameters={"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"], "additionalProperties": False}, requires_confirmation=True)
 def cancel_coding_task(job_id: str):return jobs.cancel(job_id)

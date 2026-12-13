@@ -189,6 +189,7 @@ def reminder_text(item: dict) -> str:
 
 _CODING_STATUS_LABELS = {
     "ready_for_review": "完了（レビュー待ち）",
+    "merged_for_review": "マージ済み（レビュー待ち）",
     "checks_failed": "完了（チェック失敗）",
     "waiting_approval": "承認待ち",
     "failed": "失敗",
