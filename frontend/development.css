@@ -334,6 +334,10 @@
   background: color-mix(in srgb, var(--ui-ok, #78b896) 14%, var(--ui-surface-solid, #22201d));
   border-color: var(--ui-ok, #78b896);
 }
+.development-attention-badge[data-status="merged_for_review"] {
+  background: color-mix(in srgb, #a371f7 18%, var(--ui-surface-solid, #22201d));
+  border-color: color-mix(in srgb, #a371f7 60%, var(--ui-line-strong));
+}
 .development-merged-badge {
   background: color-mix(in srgb, #a371f7 18%, var(--ui-surface-solid, #22201d));
   border-color: color-mix(in srgb, #a371f7 60%, var(--ui-line-strong));

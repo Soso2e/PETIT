@@ -5,7 +5,7 @@
 
   const summarize = (payload) => {
     const statuses = new Set([
-      "proposed", "queued", "running", "merging", "ready_for_review", "checks_failed",
+      "proposed", "queued", "running", "merging", "ready_for_review", "merged_for_review", "checks_failed",
       "completed", "failed", "cancelled", "interrupted",
     ]);
     return {
@@ -60,6 +60,7 @@
     running: "実行中（DB記録）",
     merging: "CI確認・マージ中",
     ready_for_review: "差分レビュー待ち",
+    merged_for_review: "マージ済み・レビュー待ち",
     checks_failed: "静的チェック失敗",
     completed: "レビュー完了",
     failed: "失敗",
@@ -99,7 +100,7 @@
       item.append(meta, badge);
       list.append(item);
     }
-    const active = data.jobs.filter((job) => ["proposed", "queued", "running", "ready_for_review"].includes(job.status)).length;
+    const active = data.jobs.filter((job) => ["proposed", "queued", "running", "ready_for_review", "merged_for_review"].includes(job.status)).length;
     state.textContent = "最近 " + data.jobs.length + "件 · 進行・確認待ち " + active + "件";
   };
   let loading = false;

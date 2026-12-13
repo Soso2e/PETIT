@@ -4,12 +4,13 @@
     proposed: "開始前の確認", queued: "順番待ち", running: "CLIが作業中",
     merging: "CI確認・マージ中",
     waiting_approval: "PC操作の承認待ち", ready_for_review: "レビュー待ち",
+    merged_for_review: "マージ済み・レビュー待ち",
     checks_failed: "チェック失敗", cancelled: "取消済み", failed: "失敗",
     interrupted: "Core停止で中断", completed: "レビュー完了",
   };
   const operations = { write: "書き込み", move: "移動", delete: "削除", command: "コマンド実行" };
   const active = new Set(["queued", "running", "merging"]);
-  const noticed = new Set(["ready_for_review", "failed", "checks_failed", "interrupted"]);
+  const noticed = new Set(["ready_for_review", "merged_for_review", "failed", "checks_failed", "interrupted"]);
   const $ = (id) => document.getElementById(id);
   const phases = {
     workspace_ready: "作業場所を準備しました",
@@ -444,7 +445,7 @@
       }
       decide("/cancel", job.cancel_requested ? "取消要求済み" : "ジョブを止める").disabled = Boolean(job.cancel_requested);
     }
-    if (job.status === "ready_for_review" && !compact && !external) {
+    if ((job.status === "ready_for_review" || job.status === "merged_for_review") && !compact && !external) {
       if (job.merge_ready) {
         button(actions, "CI確認後マージ", async () => {
           await api(route + "/merge", "POST");
@@ -676,7 +677,7 @@
   }
 
   const attentionPriority = {
-    waiting_approval: 0, running: 1, queued: 2, proposed: 3, ready_for_review: 4, checks_failed: 5,
+    waiting_approval: 0, running: 1, queued: 2, proposed: 3, ready_for_review: 4, merged_for_review: 5, checks_failed: 6,
   };
   const VISIBLE_THREAD_LIMIT = 5;
   const expandedThreadGroups = new Set();
@@ -1085,7 +1086,7 @@
         activeBadge.className = "development-active-badge";
         activeBadge.dataset.status = status;
       } else if (needsAttention) {
-        const icon = status === "ready_for_review" ? "✓ " : "⚠ ";
+        const icon = (status === "ready_for_review" || status === "merged_for_review") ? "✓ " : "⚠ ";
         const badge = append(badges, "span", icon + statusLabel(status, latest));
         badge.className = "development-attention-badge";
         badge.dataset.status = status;
@@ -1414,7 +1415,7 @@
       }
       watchProgress(phaseEl, job, refreshThread, { onStatus });
     }
-    const review = job.status === "ready_for_review";
+    const review = job.status === "ready_for_review" || job.status === "merged_for_review";
     if (review) {
       // The decision stays visible: no need to open the details to finish a review.
       const panel = append(entry, "section", "");
@@ -1422,10 +1423,12 @@
       const bar = append(panel, "div", "");
       bar.className = "development-review-bar";
       const text = append(bar, "div", "");
-      append(text, "strong", "レビュー待ち");
-      append(text, "span", job.merge_ready
-        ? "PRが作成されています。CIを確認してマージするか、レビュー完了にしてください。"
-        : "変更内容を確認して、問題なければ完了にしてください。");
+      append(text, "strong", job.status === "merged_for_review" ? "マージ済み・レビュー待ち" : "レビュー待ち");
+      append(text, "span", job.status === "merged_for_review"
+        ? "PRはマージ済みです。反映や動作確認が終わったらレビュー完了にしてください。"
+        : job.merge_ready
+          ? "PRが作成されています。CIを確認してマージするか、レビュー完了にしてください。"
+          : "変更内容を確認して、問題なければ完了にしてください。");
       if (job.pr?.url) {
         const prLink = append(text, "a", "PR #" + (job.pr.number || "") + " を開く");
         prLink.className = "development-pr-link";

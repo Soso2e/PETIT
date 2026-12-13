@@ -15,7 +15,7 @@ from . import coding_jobs, conversation_store, db
 RETENTION_DAYS = 30
 TRIAGE_STATUSES = ("active", "completed", "review_later")
 JST = timezone(timedelta(hours=9))
-_COMPLETED_JOB_STATUSES = {"completed", "ready_for_review"}
+_COMPLETED_JOB_STATUSES = {"completed", "ready_for_review", "merged_for_review"}
 _ACTIVE_JOB_STATUSES = {"running", "queued", "waiting_approval"}
 _FAILED_JOB_STATUSES = {"failed", "checks_failed", "interrupted"}
 _END_EVENT_KINDS = set(coding_jobs.TERMINAL) | {"waiting_approval"}

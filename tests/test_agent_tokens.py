@@ -173,3 +173,71 @@ def test_scope_helpers():
     assert agent_tokens.validate_scopes(["schedule:write"]) == ["schedule:write"]
     with pytest.raises(ValueError):
         agent_tokens.validate_scopes(["*:write"])
+    assert agent_tokens.required_scope_for("POST", "/api/agent/tools/complete_coding_task") == "coding:write"
+    assert agent_tokens.required_scope_for("POST", "/api/coding/jobs/job-1/complete") == "coding:write"
+    assert agent_tokens.required_scope_for("POST", "/api/coding/jobs/job-1/sync-pr") == "coding:write"
+    assert agent_tokens.required_scope_for("POST", "/api/coding/jobs/sync-prs") == "coding:write"
+
+
+def test_agent_token_complete_coding_task_via_tool_and_rest(client, tmp_path, monkeypatch):
+    from backend import coding_api, coding_jobs as jobs, development_models
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings.update({"coding_roots": [str(repo)]})
+    monkeypatch.setattr(development_models, "select", lambda *a, **kw: ("codex", "test-model", {"model_key": "codex_sol"}))
+
+    app = client.app
+    app.include_router(agent_tokens.agent_router)
+    app.include_router(coding_api.router)
+
+    muse_write = issue(client, scopes=("coding:read", "coding:write"), agent_name="Muse")
+    muse_read = issue(client, scopes=("coding:read",), agent_name="MuseReader")
+
+    # Tool discovery includes complete_coding_task for coding:write token
+    tools_res = client.get("/api/agent/tools", headers=bearer(muse_write["token"]))
+    assert tools_res.status_code == 200
+    assert any(item["name"] == "complete_coding_task" for item in tools_res.json()["tools"])
+
+    # 1. Close via Tool call (POST /api/agent/tools/complete_coding_task)
+    j1 = jobs.create_development("agent-complete-1", str(repo), "Goal 1", direct=True)
+    jobs.finish(j1["id"], "checks_failed", summary="Investigated", checks={"ok": False, "tests": "not_verified"})
+
+    # Read-only token is forbidden
+    assert client.post(
+        "/api/agent/tools/complete_coding_task",
+        json={"job_id": j1["id"], "reason": "denied"},
+        headers=bearer(muse_read["token"]),
+    ).status_code == 403
+
+    tool_res = client.post(
+        "/api/agent/tools/complete_coding_task",
+        json={"job_id": j1["id"], "reason": "調査報告のみ完了済み"},
+        headers=bearer(muse_write["token"]),
+    )
+    assert tool_res.status_code == 200, tool_res.text
+    loaded1 = jobs.get(j1["id"])
+    assert loaded1["status"] == "completed"
+    assert loaded1["review_note"] == "調査報告のみ完了済み"
+    assert loaded1["reviewed_by"] == "agent:Muse"
+
+    # 2. Close via direct REST API (POST /api/coding/jobs/{job_id}/complete)
+    j2 = jobs.create_development("agent-complete-2", str(repo), "Goal 2", direct=True)
+    jobs.finish(j2["id"], "interrupted", summary="Interrupted", checks={"ok": True, "tests": "not_verified"})
+
+    assert client.post(
+        f"/api/coding/jobs/{j2['id']}/complete",
+        json={"reason": "denied"},
+        headers=bearer(muse_read["token"]),
+    ).status_code == 403
+
+    rest_res = client.post(
+        f"/api/coding/jobs/{j2['id']}/complete",
+        json={"reason": "PR #185マージ確認"},
+        headers=bearer(muse_write["token"]),
+    )
+    assert rest_res.status_code == 200, rest_res.text
+    body2 = rest_res.json()
+    assert body2["status"] == "completed"
+    assert body2["review_note"] == "PR #185マージ確認"
+    assert body2["reviewed_by"] == "agent:Muse"
