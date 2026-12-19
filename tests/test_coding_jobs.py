@@ -253,9 +253,10 @@ def test_api_auth_proposal_diff_and_manual_completion(repository, client, monkey
 
 
 @pytest.fixture
-def development_quota(monkeypatch):
+def development_quota(monkeypatch, tmp_path):
     quota = {key: {"available": key == "codex_sol", "five_hour": 80, "weekly": 50} for key in development_models.MODELS}
     monkeypatch.setattr(development_models, "usage", lambda: quota)
+    monkeypatch.setenv("PETIT_CODEX_HOME", str(tmp_path / "codex-home"))
 
 
 def test_chat_development_proposal_uses_receipt_and_waits_for_owner(repository, development_quota, monkeypatch):
@@ -361,6 +362,22 @@ def test_refused_session_restarts_once_with_thread_summary(repository, developme
     assert "最初の依頼" in calls[2]["goal"] and "引き継いでいます" in calls[2]["goal"]
     assert calls[2]["workspace"] == Path(first["workspace"])
     assert "session_restarted" in [item["kind"] for item in second["events"]]
+
+
+def test_shared_codex_home_continues_with_saved_job_summary(repository, development_quota, monkeypatch):
+    calls = []
+    monkeypatch.setattr(coding_agents, "run_git", _native_recorder(calls, ["legacy-session", "synthetic"]))
+    first = _thread_job("first", repository, "最初の依頼")
+    monkeypatch.delenv("PETIT_CODEX_HOME")
+
+    second = _thread_job("second", repository, "続きの依頼")
+
+    assert second["status"] == "ready_for_review", second["error"]
+    assert calls[1]["resume"] is None
+    assert calls[1]["workspace"] == Path(first["workspace"])
+    assert "最初の依頼" in calls[1]["goal"] and "run 1" in calls[1]["goal"]
+    assert calls[1]["goal"].endswith("続きの依頼")
+    assert "session_resumed" not in [item["kind"] for item in second["events"]]
 
 
 def test_other_thread_does_not_share_cli_session_but_moved_head_keeps_it(repository, development_quota, monkeypatch):
@@ -720,9 +737,14 @@ def test_complete_ignores_unrelated_whitespace_after_head_advances(repository, c
     assert response.json()["status"] == "completed"
 
 
-def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository, client, development_quota, monkeypatch, tmp_path):
+@pytest.mark.parametrize("dedicated_home", [False, True])
+def test_pc_command_approval_resumes_with_output_and_grows_whitelist(
+    repository, client, development_quota, monkeypatch, tmp_path, dedicated_home,
+):
     import sys
     admin(client)
+    if not dedicated_home:
+        monkeypatch.delenv("PETIT_CODEX_HOME")
     folder = tmp_path / "pc-cmd"
     folder.mkdir()
     assert client.post("/api/coding/config/root", json={"path": str(folder)}).status_code == 200
@@ -732,6 +754,7 @@ def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository,
     def agent(provider, target, goal, workspace, invoke, check, progress, **kwargs):
         seen_goals.append(goal)
         if len(seen_goals) == 1:
+            kwargs["on_session"]("previous-pc-session")
             proposed = invoke("run_pc_command", {
                 "path": str(folder),
                 "argv": [sys.executable, "-c", "print('pc-diag-output')"],
@@ -740,6 +763,9 @@ def test_pc_command_approval_resumes_with_output_and_grows_whitelist(repository,
             assert proposed["whitelist_candidate"].startswith("exe:")
             return "承認待ち"
         assert "pc-diag-output" in goal
+        assert kwargs["resume"] == ("previous-pc-session" if dedicated_home else None)
+        if not dedicated_home:
+            assert "診断" in goal
         return "調査完了"
 
     monkeypatch.setattr(coding_agents, "run_pc", agent)

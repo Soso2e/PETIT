@@ -183,34 +183,35 @@ flowchart TD
     Mode -->|Git| Continue{同じスレッド・同じリポジトリの前回ジョブがある}
     Continue -->|いいえ| Git[元リポジトリを作業場所に設定]
     Continue -->|はい| Reuse[同じリポジトリ作業場所を引き継ぐ]
-    Reuse --> SameCLI{同じCLIのセッションIDがある}
+    Reuse --> SameCLI{再開可能な同じCLIのセッションIDがある}
     SameCLI -->|はい| Resume[CLIのセッションを再開し依頼文を渡す<br/>HEADが範囲外へ動いていれば変更通知を添える]
     SameCLI -->|いいえ| Executor
     Resume -->|作業開始前に再開を拒否| Executor
     Resume --> Native
     Git --> Executor{実行方式}
-    Executor --> Native[Codex / Antigravity / Claude Codeがリポジトリで直接調査・編集・検査・commit]
+    Executor --> Native[CLIがリポジトリで直接作業<br/>共有ホームのCodexは一時スレッドにPETITの直近履歴を渡す]
     Native -.-> RemoteGit[変更完了後にpushとPR作成を案内 / mergeは依頼時のみ]
     Native -->|自然文の終了応答| Check{Core静的検査<br/>通常のGit改行設定で差分を検査<br/>オープンPRがあれば merge_ready を記録}
     Native -->|失敗した場合は差分を保持| Error
     Native -->|Core停止: 差分を保持| Interrupted
     Native -->|利用者の取消要求: 差分を保持| Cancelled[cancelled]
     Native -.-> Progress
-    Native -.-> Session[(coding_job_sessions にCLIのセッションIDを保存)]
+    Native -.->|永続セッションの場合| Session[(coding_job_sessions にCLIのセッションIDを保存)]
     Check -->|成功| Review[ready_for_review]
     Check -->|構文・差分の問題| FailedChecks[checks_failed]
     Check -->|Git実行エラー| Error
     Mode -->|PC| PC[1セッション内で MCPブリッジ / dynamicTools により<br/>検索・読取・write_pc_file直接提案・許可済みコマンドを実行]
-    PC -.-> Session
+    PC -.->|永続セッションの場合| Session
     PC -->|未登録コマンドや元ファイルへの直接操作| Pending[waiting_approval と操作カード]
     Pending -->|承認を一度消費 / 今後も許可はホワイトリスト追加| Effect[対象と内容を再検証し Core が実行]
     Pending -->|拒否・期限切れ| Review
     Effect -->|コマンド実行成功 / 出力を保持| Queued
-    Queued -->|PC承認再開・同一スレッド継続| PCResume{同じCLIのセッションIDがある}
+    Queued -->|PC承認再開・同一スレッド継続| PCResume{再開可能な同じCLIのセッションIDがある}
     PCResume -->|はい| PCResumeRun[CLIセッションを再開し結果や新規依頼を渡す]
     PCResumeRun -->|作業開始前に再開を拒否| PC
     PCResumeRun --> PC
-    PCResume -->|いいえ| PC
+    PCResume -->|いいえ| PCContext[PETITの履歴と承認・実行結果を渡す<br/>共有ホームのCodexは一時スレッドで実行]
+    PCContext --> PC
     Effect -->|ファイル操作または実行失敗| Review
     PC -->|承認対象なし| Review
     Review -->|利用者のレビュー| Completed[completed]
