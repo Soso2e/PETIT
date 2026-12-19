@@ -345,13 +345,30 @@ function rememberWindow(win, kind) {
   win.on('move', schedule); win.on('resize', schedule);
   win.on('close', save); win.on('closed', () => clearTimeout(timer));
 }
+function appIconPath() {
+  if (process.platform === 'win32') {
+    const icoPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'petit-app.ico')
+      : path.join(__dirname, '../frontend/petit-app.ico');
+    if (fs.existsSync(icoPath)) return icoPath;
+  }
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.png')
+    : path.join(__dirname, '../frontend/icon-512.png');
+}
+function windowIcon() {
+  const iconPath = appIconPath();
+  if (!fs.existsSync(iconPath)) return undefined;
+  const image = nativeImage.createFromPath(iconPath);
+  return image.isEmpty() ? undefined : image;
+}
 function showRecovery(target, reason) {
   if (quitting) return;
   stopWake(); cancelStt();
   recoveryState = { target, reason, serverUrl: config.serverUrl };
   if (recoveryWindow && !recoveryWindow.isDestroyed()) recoveryWindow.destroy();
   const win = recoveryWindow = new BrowserWindow({ width: 580, height: 440, title: 'PETIT 接続と復旧',
-    backgroundColor: '#101218', webPreferences: { preload: path.join(__dirname, 'recovery-preload.cjs'),
+    icon: windowIcon(), backgroundColor: '#101218', webPreferences: { preload: path.join(__dirname, 'recovery-preload.cjs'),
       sandbox: true, contextIsolation: true, nodeIntegration: false } });
   lockNavigation(win, (url) => url === recoveryUrl);
   win.on('closed', () => { if (recoveryWindow === win) recoveryWindow = null; void startWake(); });
@@ -388,7 +405,7 @@ function showWorkspace() {
   hideOverlay();
   if (!workspace || workspace.isDestroyed()) {
     const win = workspace = new BrowserWindow({ ...clientBounds('workspace', 1180, 800), minWidth: 700, minHeight: 480,
-      title: 'PETIT ワークスペース', backgroundColor: '#101218',
+      title: 'PETIT ワークスペース', icon: windowIcon(), backgroundColor: '#101218',
       webPreferences: { preload: path.join(__dirname, 'workspace-preload.cjs'), sandbox: true,
         contextIsolation: true, nodeIntegration: false } });
     rememberWindow(win, 'workspace');
@@ -408,7 +425,7 @@ function showSettings() {
   stopWake();
   hideOverlay(false);
   if (settingsWindow && !settingsWindow.isDestroyed()) { settingsWindow.show(); settingsWindow.focus(); return; }
-  settingsWindow = new BrowserWindow({ width: 620, height: 780, title: 'PETIT 設定', backgroundColor: '#0b1020',
+  settingsWindow = new BrowserWindow({ width: 620, height: 780, title: 'PETIT 設定', icon: windowIcon(), backgroundColor: '#0b1020',
     webPreferences: { preload: path.join(__dirname, 'setup-preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
   lockNavigation(settingsWindow, (url) => url === settingsUrl);
   settingsWindow.on('closed', () => { cancelWakeSetup(); settingsWindow = null; void startWake(); });
@@ -422,7 +439,7 @@ function showOverlay(voice = false) {
     overlayReady = false;
     overlay = new BrowserWindow({ ...clientBounds('overlay', 430, 520), minWidth: 340, minHeight: 400,
       show: false, frame: false, alwaysOnTop: true, resizable: true, backgroundColor: '#0a1020',
-      title: 'PETIT', skipTaskbar: false,
+      title: 'PETIT', icon: windowIcon(), skipTaskbar: false,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true,
         nodeIntegration: false, spellcheck: false, backgroundThrottling: true } });
     lockNavigation(overlay, (url) => isOverlay(url, config.serverUrl) || isCoreSetup(url, config.serverUrl));
@@ -646,8 +663,10 @@ else {
     session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
       Boolean(contents === overlay?.webContents && overlay.isVisible() && isOverlay(contents.getURL(), config.serverUrl) &&
         details.isMainFrame && permission === 'media' && details.mediaType === 'audio'));
-    const iconPath = app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(__dirname, '../frontend/icon-512.png');
-    const icon = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
+    const iconPath = appIconPath();
+    const icon = iconPath.endsWith('.ico')
+      ? nativeImage.createFromPath(iconPath)
+      : nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
     tray = new Tray(icon); tray.on('click', () => showOverlay(true));
     shortcutOK = globalShortcut.register(SHORTCUT, () => showOverlay(true));
     installIpc(); refreshTray(); syncPetWindow();

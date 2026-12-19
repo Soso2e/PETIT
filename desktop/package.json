@@ -1,6 +1,6 @@
 {
   "name": "petit-desktop",
-  "version": "0.82.1",
+  "version": "0.83.10",
   "private": true,
   "description": "PETIT desktop companion",
   "author": "Soso2e",
@@ -47,6 +47,10 @@
       {
         "from": "../frontend/icon-512.png",
         "to": "icon.png"
+      },
+      {
+        "from": "../frontend/petit-app.ico",
+        "to": "petit-app.ico"
       },
       {
         "from": "../scripts/wakeword/runtime.py",
