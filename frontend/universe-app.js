@@ -1595,7 +1595,8 @@
   window.addEventListener("petit:panel-change", () => renderCurrentDetail());
 
   window.setInterval(() => {
-    if (state.workSession && !document.hidden) renderElapsed();
+    if (document.hidden) return;
+    if (state.workSession) renderElapsed();
     if (Date.now() - lastWorkSessionPollAt >= 15000) {
       lastWorkSessionPollAt = Date.now();
       void pollWorkSession();

@@ -48,8 +48,32 @@
   };
 
   const progressStreams = new Map();
+  const proposalPolls = new Map();
+  let foregroundReads = new AbortController();
+  const isCancelled = (error) => error.name === "AbortError";
+
+  function closeStreamsIn(root) {
+    for (const element of progressStreams.keys()) {
+      if (root.contains(element)) closeProgress(element);
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      foregroundReads.abort();
+      closeStreamsIn(document);
+      for (const poll of proposalPolls.values()) poll.stop();
+    } else {
+      foregroundReads = new AbortController();
+      for (const [box, poll] of proposalPolls) {
+        if (box.isConnected) void poll.refresh();
+      }
+    }
+  });
   function closeProgress(element) {
-    progressStreams.get(element)?.close();
+    const progress = progressStreams.get(element);
+    progress?.stream.close();
+    progress?.finish?.();
     progressStreams.delete(element);
     delete element.dataset.progressStream;
   }
@@ -58,6 +82,12 @@
     new MutationObserver(() => {
       for (const element of progressStreams.keys()) {
         if (!element.isConnected) closeProgress(element);
+      }
+      for (const [box, poll] of proposalPolls) {
+        if (!box.isConnected) {
+          poll.stop();
+          proposalPolls.delete(box);
+        }
       }
     }).observe(document.documentElement, { childList: true, subtree: true });
   }
@@ -131,7 +161,8 @@
       return states[status] || "";
     };
     const initialLabel = labelFor({ status: job.status, phase: job.events?.at(-1)?.kind });
-    const streamCtrl = (useStreaming && active.has(job.status))
+    const canStream = !document.hidden && typeof EventSource === "function" && active.has(job.status);
+    const streamCtrl = (useStreaming && canStream)
       ? window.PetitChatMotion.createStreamingController(replyBox, initialLabel || "CLIに応答を依頼中…")
       : null;
     const update = (payload) => {
@@ -152,14 +183,13 @@
       if (replyBox && !streamCtrl) replyBox.classList.toggle("is-streaming-status", active.has(payload.status));
     };
     if (!streamCtrl) update({ status: job.status, phase: job.events?.at(-1)?.kind });
-    if (!active.has(job.status) || typeof EventSource !== "function") return;
+    if (!canStream) return;
     closeProgress(element);
     element.dataset.progressStream = "true";
     const stream = new EventSource("/api/coding/jobs/" + encodeURIComponent(job.id) + "/stream");
-    progressStreams.set(element, stream);
+    progressStreams.set(element, { stream, finish: () => streamCtrl?.finish() });
     const finishIfDone = (status) => {
       if (!active.has(status)) {
-        streamCtrl?.finish();
         if (replyBox) replyBox.classList.remove("is-streaming-status");
         closeProgress(element);
         notifyIsland();
@@ -186,12 +216,18 @@
   }
 
   async function api(path, method = "GET", body) {
+    const reading = method === "GET";
+    if (reading && document.hidden) throw new DOMException("Develop is hidden", "AbortError");
     const response = await fetch("/api/coding" + path, {
       method, cache: "no-store", credentials: "same-origin",
+      signal: reading ? foregroundReads.signal : undefined,
       headers: { "Content-Type": "application/json", "X-PETIT-Request": "1" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const data = await response.json().catch(() => ({}));
+    const data = await response.json().catch((error) => {
+      if (isCancelled(error)) throw error;
+      return {};
+    });
     if (!response.ok) {
       throw new Error(typeof data.detail === "string" ? data.detail : "処理を完了できませんでした。");
     }
@@ -211,7 +247,7 @@
     element.addEventListener("click", async () => {
       element.disabled = true;
       try { await onClick(); }
-      catch (error) { onError(error.message); }
+      catch (error) { if (!isCancelled(error)) onError(error.message); }
       finally { element.disabled = false; }
     });
     return element;
@@ -258,10 +294,11 @@
     total.className = "development-changes-total";
     const list = append(section, "div", "");
     list.className = "development-changes-list";
+    const changesUrl = "/jobs/" + encodeURIComponent(job.id) + "/changes";
     const load = async () => {
-      const result = await api("/jobs/" + encodeURIComponent(job.id) + "/diff");
+      const result = await api(changesUrl);
       if (!section.isConnected) return;
-      const entries = result.entries || result.files.map((path) => ({ path, status: "file", diff: "" }));
+      const entries = result.entries;
       list.replaceChildren();
       opener?.remove();
       if (!entries.length) {
@@ -296,24 +333,44 @@
           append(stat, "span", "+" + entry.additions).dataset.kind = "add";
           append(stat, "span", "−" + entry.deletions).dataset.kind = "del";
         }
-        if (!entry.diff && !entry.binary) { row.disabled = true; continue; }
+        if (!entry.has_diff) { row.disabled = true; continue; }
         append(row, "span", "›").className = "development-file-chevron";
         let pane;
-        row.addEventListener("click", () => {
-          if (!pane) {
+        row.addEventListener("click", async () => {
+          if (pane) {
+            pane.hidden = !pane.hidden;
+            row.setAttribute("aria-expanded", String(!pane.hidden));
+            return;
+          }
+          row.disabled = true;
+          row.setAttribute("aria-busy", "true");
+          try {
+            const detail = await api(changesUrl + "/file?path=" + encodeURIComponent(entry.path));
+            if (!row.isConnected) return;
             pane = append(item, "pre", "");
             pane.className = "development-file-diff";
-            renderDiff(pane, entry);
-            pane.hidden = true;
+            renderDiff(pane, detail);
+            row.setAttribute("aria-expanded", "true");
+          } catch (error) {
+            if (!isCancelled(error)) onError(error.message);
+          } finally {
+            row.disabled = false;
+            row.removeAttribute("aria-busy");
           }
-          pane.hidden = !pane.hidden;
-          row.setAttribute("aria-expanded", String(!pane.hidden));
         });
       }
     };
     let opener = null;
-    if (auto) load().catch((error) => { total.textContent = ""; onError(error.message); });
-    else opener = button(head, "変更ファイルを見る", load, onError);
+    const showLoadButton = () => {
+      opener = button(head, "変更ファイルを見る", load, onError);
+    };
+    if (auto) load().catch((error) => {
+      if (!section.isConnected) return;
+      total.textContent = "";
+      showLoadButton();
+      if (!isCancelled(error)) onError(error.message);
+    });
+    else showLoadButton();
     return section;
   }
 
@@ -519,21 +576,32 @@
     if (!/^[a-f0-9]{32}$/.test(id || "")) return;
     const box = append(parent, "section", "");
     const route = "/jobs/" + id;
-    let timer, signature;
+    let timer, signature, refreshing = false;
+    const stop = () => clearTimeout(timer);
     async function refresh() {
-      clearTimeout(timer);
+      stop();
+      if (document.hidden || refreshing || !box.isConnected) return;
+      refreshing = true;
+      let continuePolling = false;
       try {
         const job = await api(route);
         if (!box.isConnected) return;
         const next = JSON.stringify(job);
-        if (signature !== next) { signature = next; card(box, job, refresh, true); }
-        if (active.has(job.status) || ["proposed", "waiting_approval"].includes(job.status)) {
-          timer = setTimeout(refresh, document.hidden ? 15000 : 3000);
-        }
+        const needsStream = active.has(job.status) && !box.querySelector("[data-progress-stream]");
+        if (signature !== next || needsStream) { signature = next; card(box, job, refresh, true); }
+        continuePolling = active.has(job.status) || ["proposed", "waiting_approval"].includes(job.status);
         const list = $("development-jobs");
         if (list && !list.closest("[hidden]")) void refreshJobs();
-      } catch (error) { box.textContent = error.message; }
+      } catch (error) {
+        if (isCancelled(error)) continuePolling = true;
+        else box.textContent = error.message;
+      } finally {
+        refreshing = false;
+        if (!continuePolling) proposalPolls.delete(box);
+        else if (!document.hidden) timer = setTimeout(refresh, 3000);
+      }
     }
+    proposalPolls.set(box, { stop, refresh });
     void refresh();
   }
 
@@ -584,6 +652,9 @@
   let lastUsage = 0;
   let workspaceLoading = false;
   let threadRequestSeq = 0;
+  let openingThread = false;
+  let checkingThreadRevision = false;
+  const developVisible = () => !panel.hidden && !document.hidden;
   let syncedModelThreadId = null;
   let syncedModelJobId = null;
   let modelSelectionTouched = false;
@@ -667,7 +738,9 @@
     moveComposer(slot, view === "home" ? "" : currentRepo);
     if (view !== "thread") {
       updateAutoModelOption(null);
+      if (openingThread) { threadRequestSeq += 1; openingThread = false; }
       if (prevView === "thread") {
+        closeStreamsIn(levels.thread);
         syncedModelThreadId = null;
         syncedModelJobId = null;
         modelSelectionTouched = false;
@@ -1200,7 +1273,7 @@
   }
 
   async function refreshWorkspace() {
-    if (workspaceLoading) return;
+    if (!developVisible() || workspaceLoading) return;
     workspaceLoading = true;
     try {
       const snapshot = await api("/workspaces");
@@ -1214,7 +1287,7 @@
         renderCurrentRepository();
         await loadThreads(currentRepo, $("development-repo-threads"));
       }
-    } catch (error) { report(error.message); }
+    } catch (error) { if (!isCancelled(error)) report(error.message); }
     finally { workspaceLoading = false; }
   }
 
@@ -1520,7 +1593,8 @@
         }
         const nextSig = turnJobSignature(job);
         const isStreamingNow = active.has(job.status) && Boolean(currentEl?.querySelector("[data-progress-stream='true']"));
-        if (isStreamingNow || currentEl?.dataset.jobSig === nextSig) {
+        const needsStream = active.has(job.status) && typeof EventSource === "function" && developVisible();
+        if (isStreamingNow || (!needsStream && currentEl?.dataset.jobSig === nextSig)) {
           continue;
         }
         const replacement = buildTurnElement(job, job === items.at(-1));
@@ -1544,7 +1618,9 @@
   }
 
   async function openThread(id) {
+    if (!developVisible()) return;
     const reqSeq = ++threadRequestSeq;
+    openingThread = true;
     const prevView = currentView;
     const threadChanged = currentThread?.thread_id !== id;
     const wasJustSubmitted = justSubmittedThreadId === id;
@@ -1581,12 +1657,31 @@
         scrollViewToDefaultPosition("thread");
       }
     } catch (error) {
-      if (reqSeq === threadRequestSeq) report(error.message);
+      if (!isCancelled(error) && reqSeq === threadRequestSeq) report(error.message);
+    } finally {
+      if (reqSeq === threadRequestSeq) openingThread = false;
+    }
+  }
+
+  async function checkThreadRevision({ resume = false } = {}) {
+    if (!developVisible() || currentView !== "thread" || !currentThread || openingThread || checkingThreadRevision) return;
+    const { thread_id: id, revision } = currentThread;
+    const requestSeq = threadRequestSeq;
+    checkingThreadRevision = true;
+    try {
+      const state = await api("/threads/" + encodeURIComponent(id) + "/revision");
+      if (!developVisible() || currentView !== "thread" || requestSeq !== threadRequestSeq) return;
+      if (state.revision !== revision) await openThread(id);
+      else if (resume) renderJobHistory(currentThread.jobs);
+    } catch (error) {
+      if (!isCancelled(error) && requestSeq === threadRequestSeq) report(error.message);
+    } finally {
+      checkingThreadRevision = false;
     }
   }
 
   async function refreshJobs() {
-    if (!legacy.open || !advanced.open || updatingJobs) return;
+    if (!developVisible() || !legacy.open || !advanced.open || updatingJobs) return;
     updatingJobs = true;
     try {
       const result = await api("/jobs");
@@ -1609,12 +1704,13 @@
           jobs.prepend(box);
         }
         if (box.dataset.editingGoal === "true") continue;
-        if (signature !== box.jobSignature) {
+        const needsStream = active.has(job.status) && typeof EventSource === "function" && !box.querySelector("[data-progress-stream]");
+        if (signature !== box.jobSignature || needsStream) {
           box.jobSignature = signature;
           card(box, job, refreshJobs);
         }
       }
-    } catch (error) { report(error.message); }
+    } catch (error) { if (!isCancelled(error)) report(error.message); }
     finally { updatingJobs = false; }
   }
 
@@ -1729,7 +1825,7 @@
   }
 
   async function refreshUsage(force = false) {
-    if (panel.hidden || updatingUsage || (!force && Date.now() - lastUsage < 60000)) return;
+    if (!developVisible() || updatingUsage || (!force && Date.now() - lastUsage < 60000)) return;
     updatingUsage = true;
     try {
       const response = await api("/usage");
@@ -1737,7 +1833,7 @@
       $("development-usage").textContent = Object.values(response.models || {}).map((item) =>
         item.label + " " + quotaText(item) + (item.available ? "" : " · 利用可否を確認")).join(" ｜ ");
       lastUsage = Date.now();
-    } catch (error) { report(error.message); }
+    } catch (error) { if (!isCancelled(error)) report(error.message); }
     finally { updatingUsage = false; }
   }
 
@@ -1781,8 +1877,9 @@
   }
 
   async function refreshConfig() {
+    if (!developVisible()) return;
     try { renderConfig(await api("/config")); }
-    catch (error) { report(error.message); }
+    catch (error) { if (!isCancelled(error)) report(error.message); }
   }
 
   if (form.elements.goal) {
@@ -1955,7 +2052,7 @@
         || threads.find((item) => item.latest_job?.status === "running")
         || threads.find((item) => Object.hasOwn(attentionPriority, item.latest_job?.status));
       if (fallback) await openThread(fallback.thread_id);
-    } catch (error) { report(error.message); }
+    } catch (error) { if (!isCancelled(error)) report(error.message); }
   }
   window.PetitDevelopment = { attachProposal, openThread, openJobThread };
 
@@ -1973,28 +2070,38 @@
     void refreshWorkspace();
     void refreshJobs();
     void refreshUsage(forceUsage);
-    if (currentView === "thread" && currentThread) void openThread(currentThread.thread_id);
+    if (forceUsage && currentView === "thread" && currentThread) void openThread(currentThread.thread_id);
+    else void checkThreadRevision({ resume: true });
   };
   $("development-refresh").addEventListener("click", () => refresh(true));
   advanced.addEventListener("toggle", () => {
     if (advanced.open) { void refreshJobs(); void refreshUsage(); }
+    else closeStreamsIn(legacy);
   });
-  legacy.addEventListener("toggle", () => { if (legacy.open) void refreshJobs(); });
+  legacy.addEventListener("toggle", () => {
+    if (legacy.open) void refreshJobs();
+    else closeStreamsIn(legacy);
+  });
   window.addEventListener("petit:area-change", (event) => {
     if (event.detail?.area === "development") {
       const hasLinkedThread = new URL(window.location.href).searchParams.has("dev_thread");
       refresh();
       openLinkedThread();
       if (!hasLinkedThread) scrollViewToDefaultPosition(currentView);
+    } else {
+      closeStreamsIn(panel);
     }
   });
+  document.addEventListener("visibilitychange", () => {
+    if (developVisible()) refresh();
+  });
   setInterval(() => {
-    if (document.hidden || panel.hidden) return;
-    void refreshWorkspace();
-    if (currentView === "thread" && currentThread) void openThread(currentThread.thread_id);
+    if (!developVisible()) return;
+    if (currentView === "thread") void checkThreadRevision({ resume: true });
+    else void refreshWorkspace();
     void refreshJobs();
     void refreshUsage();
-  }, 12000);
+  }, 30000);
   show("home");
   if (!panel.hidden) { refresh(); openLinkedThread(); }
 })();

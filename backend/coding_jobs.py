@@ -367,14 +367,19 @@ def active_execution_counts() -> dict[str, int]:
     return counts
 
 
+JOB_LIST_LIMIT = 50
+
+
 def list_jobs(thread_id=None):
     ensure_schema()
     with db.get_connection() as connection:
         if thread_id is None:
-            ids = [r[0] for r in connection.execute("SELECT id FROM coding_jobs ORDER BY created_at DESC LIMIT 50")]
+            ids = [r[0] for r in connection.execute(
+                "SELECT id FROM coding_jobs ORDER BY created_at DESC LIMIT ?", (JOB_LIST_LIMIT,))]
         else:
             ids = [r[0] for r in connection.execute(
-                "SELECT job_id FROM coding_job_routes WHERE thread_id=? ORDER BY rowid DESC LIMIT 50", (thread_id,))]
+                "SELECT job_id FROM coding_job_routes WHERE thread_id=? ORDER BY rowid DESC LIMIT ?",
+                (thread_id, JOB_LIST_LIMIT))]
     return [get(x) for x in ids]
 
 

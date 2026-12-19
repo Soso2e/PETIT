@@ -502,7 +502,12 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Poll["Developの表示中に12秒ごと"] --> Thread["会話表示中は openThread() で会話を再取得"]
+    Foreground["会話を表示中に30秒ごと / Developへの復帰"] --> Revision["GET /api/coding/threads/:id/revision"]
+    Revision --> Changed{"リビジョンが変わったか"}
+    Changed -->|はい| Thread["openThread() で会話を再取得"]
+    Changed -->|いいえ| Preserve["既存履歴を使う。画面復帰時は進行中のSSEを再接続"]
+    Open["会話を開く / 手動更新 / 操作やSSEで確定を検知"] --> Thread
+    Hidden["ブラウザをバックグラウンドへ"] --> Suspend["定期取得を停止し、取得中の読み取りとSSEを中断"]
     Thread --> Show["show() で会話ビューを表示"]
     Thread --> History["ジョブ履歴を描画"]
     Show --> Slot{"入力フォームの配置先が同じか"}
@@ -516,7 +521,7 @@ flowchart TD
 flowchart LR
     DB[(既存SQLite coding_jobs / events)] --> API[管理者GET /api/coding/jobs]
     Stream[(coding_stream / thought・draft・tool・activity)] --> SSE[GET /api/coding/jobs/:id/stream]
-    API --> Poll[Development UI / 3秒可視時poll]
+    API --> Poll[旧ジョブ一覧 / 展開時と表示中に30秒ごと]
     Native[CLIのツール実行 / コマンド・対象パスの要約] -->|activity| Stream
     Native -->|cli_toolイベント| DB
     SSE --> Live[スレッド返信へ思考・ツール実行の一覧・応答をリアルタイム反映]
@@ -525,13 +530,15 @@ flowchart LR
     Signature -->|変化なし| Keep[DOM維持]
     Render --> Review{ready_for_review?}
     Review -->|はい| Bar[折りたたみの外にレビュー完了・merge_ready時はCI確認後マージボタンと変更ファイル一覧]
-    Bar --> Diff[GET /api/coding/jobs/:id/diff / entries: パス・状態・+/-行数・差分]
-    Diff --> Open[ファイル行のクリックでそのファイルの差分を開く]
+    Bar --> Files["GET /api/coding/jobs/:id/changes / ファイル名・状態・変更行数"]
+    Files --> Select["ファイル行クリック"]
+    Select --> Diff["GET /api/coding/jobs/:id/changes/file / 選んだファイルの差分"]
+    Diff --> Reopen["同じファイルを再度開くときは表示中の結果を再利用"]
     Bar -->|レビュー完了| Complete[POST /complete → Islandを再取得]
     Bar -->|CI確認後マージ| Merge[POST /merge → merging → CI確認・マージ成功で completed]
 ```
 
-承認・取消APIは不変。差分APIは従来の `files`・`diff`・`truncated` に加えてファイルごとの `entries` を返す。完了後の実行過程は保存済みイベント（`cli_tool` を含む）から表示する。PC全体モードでも `list_pc_dir` による安全なフォルダ一覧取得と、思考・ツール実行・途中応答の要約表示（ファイル本文や生JSONは除外）を行う。Claude CodeのProvider名を正しく表示し、実行完了の証拠と静的チェック・実機確認を混同しない。
+承認・取消APIは不変。互換用の一括差分APIは、従来のレスポンスを維持する。完了後の実行過程は保存済みイベント（`cli_tool` を含む）から表示する。PC全体モードでも `list_pc_dir` による安全なフォルダ一覧取得と、思考・ツール実行・途中応答の要約表示（ファイル本文や生JSONは除外）を行う。Claude CodeのProvider名を正しく表示し、実行完了の証拠と静的チェック・実機確認を混同しない。
 
 ## Claude Code CLI Executor（v0.44.0開発版）
 

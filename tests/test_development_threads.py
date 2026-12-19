@@ -4,8 +4,9 @@ from tests.test_coding_jobs import repository, client, development_quota
 from tests.test_setup_integrations import isolated, admin
 
 
-def test_repo_workspace_threads_and_direct_job_link(repository, client, development_quota):
+def test_repo_workspace_threads_and_direct_job_link(repository, client, development_quota, monkeypatch):
     assert client.get("/api/coding/threads").status_code == 401
+    assert client.get("/api/coding/threads/dev-thread-1/revision").status_code == 401
     admin(client)
     root = str(repository)
 
@@ -30,6 +31,17 @@ def test_repo_workspace_threads_and_direct_job_link(repository, client, developm
     assert thread["title"] == "AI統合を改善"
     assert [item["id"] for item in thread["jobs"]] == [job["id"]]
     assert thread["jobs"][0]["goal"] == "Repoのテストを修正"
+
+    revision_route = "/api/coding/threads/dev-thread-1/revision"
+    with monkeypatch.context() as patch:
+        def unexpected_history(*args, **kwargs):
+            raise AssertionError("revision must not load job history")
+
+        patch.setattr(coding_jobs, "list_jobs", unexpected_history)
+        assert client.get(revision_route).json() == {"revision": thread["revision"]}
+        with db.get_connection() as connection:
+            connection.execute("UPDATE coding_jobs SET status='running' WHERE id=?", (job["id"],))
+        assert client.get(revision_route).json()["revision"] != thread["revision"]
 
     rows = client.get("/api/coding/threads", params={"repository": root}).json()["threads"]
     assert len(rows) == 1
