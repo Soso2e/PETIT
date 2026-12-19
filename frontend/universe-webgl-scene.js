@@ -1644,7 +1644,9 @@
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) requestRender();
   });
-  window.addEventListener("petit:area-change", () => {
+  window.addEventListener("petit:area-change", (event) => {
+    const area = event?.detail?.area;
+    if (area && area !== "universe") return;
     resize();
     requestRebuild("area-change");
   });

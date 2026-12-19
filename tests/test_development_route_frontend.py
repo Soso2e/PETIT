@@ -236,3 +236,25 @@ def test_develop_checks_revision_before_fetching_history_and_defers_file_bodies(
     assert ' + "/changes"' in script
     assert 'changesUrl + "/file?path=" + encodeURIComponent(entry.path)' in script
     assert ' + "/diff"' not in script
+
+
+def test_develop_defers_collapsed_dom_and_throttles_live_updates():
+    script = read("development.js")
+    assert "const INITIAL_VISIBLE_JOBS = 8;" in script
+    assert "expandedHistoryThreads" in script
+    assert "development-history-more" in script
+    assert "threadListSignature" in script
+    assert "repositoriesSignature" in script
+    assert "populateOverflow" in script
+    assert "mountCard" in script
+    assert "scheduleDraft" in script
+    assert "mountChanges(panel, job, onError, latest)" in script
+    assert "innerHTML" not in script
+
+    css = read("development.css")
+    nav_block = css.split(".development-nav {", 1)[1].split("}", 1)[0]
+    assert "backdrop-filter" not in nav_block
+    assert ".development-history-more" in css
+
+    webgl = read("universe-webgl-scene.js")
+    assert 'if (area && area !== "universe") return;' in webgl
