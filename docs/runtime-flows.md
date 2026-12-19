@@ -133,6 +133,8 @@ flowchart TD
     Reset -.->|"event: progress (text='')"| SSE
     Close -.->|"event: end"| SSE
     Ledger --> Final["/api/chat 応答で確定本文・used_tools・pending_actions・model_route を描画"]
+    Final --> Unlock["WebのChat入力を復帰"]
+    Final -.-> Tasks["Univ用のタスク一覧をローカルキャッシュAPIからバックグラウンド更新"]
 ```
 
 ## PETIT起動時の5時間枠開始

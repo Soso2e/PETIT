@@ -16,7 +16,6 @@
   localStorage.removeItem("petit_universe_active_started_at");
 
   const state = {
-    briefing: null,
     tasks: [],
     selectedProject: localStorage.getItem(STORAGE.selectedProject) || "",
     selectedTaskId: null,
@@ -367,17 +366,6 @@
     const hours = Math.floor(minutes / 60);
     const rest = minutes % 60;
     return hours ? `${hours}時間${rest}分` : `${minutes}分`;
-  };
-
-  const restoreWorkSession = async () => {
-    try {
-      const session = await workSessionRequest("/active", "GET");
-      if (session) applyWorkSession(session);
-      else clearWorkSession();
-    } catch (_error) {
-      clearWorkSession();
-    }
-    renderAll();
   };
 
   const startTask = async (task, index = 0) => {
@@ -1099,6 +1087,12 @@
     }
   };
 
+  const renderElapsed = () => {
+    const elapsed = formatElapsed(sessionElapsedMs());
+    if (activeElapsedEl.textContent !== elapsed) activeElapsedEl.textContent = elapsed;
+  };
+
+  let lastWorkingState = "";
   const renderActive = () => {
     const task = activeTask();
     const session = state.workSession;
@@ -1110,7 +1104,11 @@
       if (working) node.setAttribute("aria-label", `${task?.title || session.task || "タスク"} · 作業中`);
       else if (node.getAttribute("aria-label")?.endsWith(" · 作業中")) node.removeAttribute("aria-label");
     }
-    document.dispatchEvent(new CustomEvent("petit:working-task", { detail: { taskId: workingId } }));
+    const workingState = JSON.stringify([workingId, session?.session_id, session?.status, session?.awaiting_response_since]);
+    if (workingState !== lastWorkingState) {
+      lastWorkingState = workingState;
+      document.dispatchEvent(new CustomEvent("petit:working-task", { detail: { taskId: workingId } }));
+    }
     if (!session) {
       activeLabelEl.textContent = "作業は開始されていません";
       activeElapsedEl.textContent = "0分";
@@ -1122,7 +1120,7 @@
     }
 
     activeLabelEl.textContent = task?.title || session.task || "作業中";
-    activeElapsedEl.textContent = formatElapsed(sessionElapsedMs());
+    renderElapsed();
     const awaiting = Boolean(session.awaiting_response_since);
     const paused = session.status === "paused";
     workSessionStateEl.textContent = awaiting
@@ -1164,32 +1162,18 @@
     }));
   };
 
-  const loadUniverse = async ({ focusTaskId = "", openFocus = false } = {}) => {
+  let latestTaskLoad = 0;
+  const loadUniverse = async () => {
+    const requestId = ++latestTaskLoad;
     const refresh = byId("refresh-universe");
     const loadingPanels = document.querySelectorAll('[data-view-panel="universe"], [data-view-panel="tasks"]');
     if (refresh) refresh.disabled = true;
     loadingPanels.forEach((panel) => panel.setAttribute("aria-busy", "true"));
     syncPillEl.dataset.state = "loading";
     try {
-      const briefing = await requestJson("/api/briefing");
-      state.briefing = briefing;
-      let tasks = normalizeTaskRows(briefing.tasks);
-      try {
-        const allData = await requestJson("/api/notifications/tasks?priority=all&limit=500");
-        tasks = normalizeTaskRows(allData.tasks || []);
-      } catch (allTaskError) {
-        console.warn("PETIT Universe all-task fallback", allTaskError);
-        try {
-          const [highData, lowData] = await Promise.all([
-            requestJson("/api/notifications/tasks?priority=high&limit=200"),
-            requestJson("/api/notifications/tasks?priority=low&limit=200"),
-          ]);
-          tasks = normalizeTaskRows([...(highData.tasks || []), ...(lowData.tasks || [])]);
-        } catch (taskListError) {
-          console.warn("PETIT Universe task list fallback", taskListError);
-        }
-      }
-      state.tasks = tasks;
+      const data = await requestJson("/api/notifications/tasks?priority=all&limit=500");
+      if (requestId !== latestTaskLoad) return;
+      state.tasks = normalizeTaskRows(data.tasks);
       document.dispatchEvent(new CustomEvent("petit:tasks-updated", { detail: { tasks: [...state.tasks] } }));
       if (state.selectedTaskId && !selectedTask()) state.selectedTaskId = null;
       if (state.activeTaskId && !activeTask()) {
@@ -1197,21 +1181,13 @@
         localStorage.removeItem(STORAGE.activeTask);
       }
       ensureSelectedProject();
-      const requestedTask = focusTaskId
-        ? state.tasks.find((task, index) => taskKey(task, index) === String(focusTaskId))
-        : null;
-      if (requestedTask) {
-        state.selectedProject = taskProject(requestedTask);
-        state.selectedTaskId = taskKey(requestedTask, state.tasks.indexOf(requestedTask));
-        localStorage.setItem(STORAGE.selectedProject, state.selectedProject);
-      }
       if (!state.selectedTaskId) {
         const first = focusTasks()[0] || projectTasks()[0] || null;
         if (first) state.selectedTaskId = taskKey(first, state.tasks.indexOf(first));
       }
       renderAll();
-      if (requestedTask && openFocus) switchView("focus");
     } catch (error) {
+      if (requestId !== latestTaskLoad) return;
       focusTitleEl.textContent = "タスクを読み込めませんでした";
       objectiveNodeEl.querySelector(".space-node__label").textContent = "再読み込みしてね";
       syncPillEl.hidden = false;
@@ -1219,18 +1195,17 @@
       syncPillEl.dataset.state = "error";
       console.error("PETIT Universe load failed", error);
     } finally {
-      if (refresh) refresh.disabled = false;
-      loadingPanels.forEach((panel) => panel.removeAttribute("aria-busy"));
+      if (requestId === latestTaskLoad) {
+        if (refresh) refresh.disabled = false;
+        loadingPanels.forEach((panel) => panel.removeAttribute("aria-busy"));
+      }
     }
   };
 
   const focusTaskById = async (id, { refresh = false } = {}) => {
     const key = String(id || "");
     if (!key) return false;
-    if (refresh) {
-      await loadUniverse({ focusTaskId: key, openFocus: true });
-      return Boolean(selectedTask());
-    }
+    if (refresh) await loadUniverse();
     const task = state.tasks.find((candidate, index) => taskKey(candidate, index) === key);
     if (!task) return false;
     selectTask(task, state.tasks.indexOf(task));
@@ -1351,7 +1326,7 @@
       }
       if (data.error) throw new Error(data.error);
       appendMessage("assistant", data.reply || "", data.pending_actions || [], data.development_job_id);
-      await loadUniverse();
+      void loadUniverse();
     } catch (error) {
       appendMessage("assistant", `確認操作に失敗しました: ${error.message}`);
     }
@@ -1450,7 +1425,7 @@
       state.history.push({ role: "user", content: message }, { role: "assistant", content: data.reply || "" });
       if (data.used_tools?.some((item) => item.name === "delegate_to_agent")) void window.PetitDelegations?.refresh();
       chatPromptBox?.setStatus("done", "応答完了", 1.8);
-      await loadUniverse();
+      void loadUniverse();
     } catch (error) {
       streamCtrl?.finish();
       pending.classList.remove("is-loading", "is-streaming");
@@ -1620,7 +1595,7 @@
   window.addEventListener("petit:panel-change", () => renderCurrentDetail());
 
   window.setInterval(() => {
-    renderActive();
+    if (state.workSession && !document.hidden) renderElapsed();
     if (Date.now() - lastWorkSessionPollAt >= 15000) {
       lastWorkSessionPollAt = Date.now();
       void pollWorkSession();
@@ -1872,7 +1847,10 @@
     document.addEventListener("visibilitychange", startIdleUsageWindows);
     startIdleUsageWindows();
     setupChatLogDialog();
-    await loadModelRouting();
+    void loadModelRouting();
+    void loadUniverse();
+    lastWorkSessionPollAt = Date.now();
+    void pollWorkSession();
     await restoreHistory();
     void window.PetitDelegations?.attach({
       threadId: () => state.sessionId,
@@ -1881,8 +1859,6 @@
         state.history.push({ role: "assistant", content: report });
       },
     });
-    await loadUniverse();
-    await restoreWorkSession();
   };
 
   initialize();

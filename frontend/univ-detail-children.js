@@ -2,33 +2,11 @@
 (() => {
   if (window.PetitUnivDetailChildren?.initialized) return;
 
-  const TASKS_URL = "/api/notifications/tasks?priority=all&limit=500";
-  let tasks = [];
-  let loading = null;
-  let rendering = false;
-
   const panel = () => document.querySelector("#detail-panel");
   const taskIdOf = (task, index = 0) => String(task?.id || task?.external_id || task?.url || `task-${index}`);
   const normalize = (value) => String(value ?? "").trim();
 
-  const loadTasks = async ({ force = false } = {}) => {
-    if (tasks.length && !force) return tasks;
-    if (loading) return loading;
-    loading = fetch(TASKS_URL, { cache: "no-store" })
-      .then(async (response) => {
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-        tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
-        return tasks;
-      })
-      .catch(() => tasks)
-      .finally(() => { loading = null; });
-    return loading;
-  };
-
-  const selectedTask = (selectedId) => tasks.find((task, index) => taskIdOf(task, index) === selectedId) || null;
-
-  const childTasksOf = (parent) => {
+  const childTasksOf = (parent, tasks) => {
     if (!parent) return [];
     const parentId = normalize(parent.id);
     const parentExternalId = normalize(parent.external_id);
@@ -60,7 +38,7 @@
     window.PetitUnivSpace?.focusTask?.(id);
   };
 
-  const buildSection = (children) => {
+  const buildSection = (children, tasks) => {
     const section = document.createElement("section");
     section.className = "detail-children";
     section.dataset.univDetailChildren = "true";
@@ -113,28 +91,24 @@
     document.head.appendChild(style);
   };
 
-  const render = async () => {
-    if (rendering) return;
+  const render = () => {
     const detailPanel = panel();
     const selectedId = normalize(detailPanel?.dataset.taskId);
-    if (!detailPanel || !selectedId || !detailPanel.querySelector(".detail-panel__content")) return;
-    rendering = true;
-    try {
-      await loadTasks();
-      const existing = detailPanel.querySelector('[data-univ-detail-children="true"]');
-      const parent = selectedTask(selectedId);
-      const children = childTasksOf(parent);
-      if (!children.length) {
-        existing?.remove();
-        return;
-      }
-      ensureStyles();
-      const next = buildSection(children);
-      if (existing) existing.replaceWith(next);
-      else detailPanel.querySelector(".detail-panel__content")?.appendChild(next);
-    } finally {
-      rendering = false;
+    const content = detailPanel?.querySelector(".detail-panel__content");
+    if (!selectedId || !content) return;
+
+    const tasks = window.PetitUniverse?.tasks?.() || [];
+    const parent = tasks.find((task, index) => taskIdOf(task, index) === selectedId);
+    const children = childTasksOf(parent, tasks);
+    const existing = content.querySelector('[data-univ-detail-children="true"]');
+    if (!children.length) {
+      existing?.remove();
+      return;
     }
+    ensureStyles();
+    const next = buildSection(children, tasks);
+    if (existing) existing.replaceWith(next);
+    else content.appendChild(next);
   };
 
   const initialize = () => {
@@ -144,19 +118,17 @@
       const meaningful = records.some((record) => Array.from(record.addedNodes).some((node) => (
         node instanceof Element && !node.matches('[data-univ-detail-children="true"]')
       )));
-      if (meaningful) void render();
+      if (meaningful) render();
     });
     observer.observe(detailPanel, { childList: true });
     document.addEventListener("click", (event) => {
       const target = event.target instanceof Element
         ? event.target.closest("#constellation-grid [data-task-id]")
         : null;
-      if (target) window.requestAnimationFrame(() => void render());
+      if (target) window.requestAnimationFrame(render);
     });
-    document.addEventListener("petit:tasks-updated", () => {
-      void loadTasks({ force: true }).then(() => render());
-    });
-    void loadTasks().then(() => render());
+    document.addEventListener("petit:tasks-updated", () => queueMicrotask(render));
+    render();
   };
 
   window.PetitUnivDetailChildren = { initialized: true, refresh: render };
