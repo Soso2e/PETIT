@@ -35,7 +35,7 @@
   let pollTimer = null;
   let tickTimer = null;
   let noticeTimer = null;
-  let fetching = false;
+  let activeRead = null;
   const NOTICE_CHAIN_DELAY_MS = 7000;
 
   // "完了しました" is a one-time notice: once the user has gone to Develop for a job, it stays dismissed.
@@ -272,9 +272,9 @@
     });
   }
 
-  const safeFetchJson = async (url) => {
+  const safeFetchJson = async (url, signal) => {
     try {
-      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(6000) });
+      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal });
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -283,13 +283,15 @@
   };
 
   const refresh = async () => {
-    if (fetching || document.hidden) return;
-    fetching = true;
+    if (activeRead || document.hidden) return;
+    const request = new AbortController();
+    activeRead = request;
+    const timeout = setTimeout(() => request.abort(), 6000);
     try {
       const [sessionData, codingData, notifData] = await Promise.all([
-        safeFetchJson('/api/work-sessions/active'),
-        safeFetchJson('/api/coding/activity?limit=10'),
-        safeFetchJson('/api/notifications/events?state=unread&limit=10'),
+        safeFetchJson('/api/work-sessions/active', request.signal),
+        safeFetchJson('/api/coding/activity?limit=10', request.signal),
+        safeFetchJson('/api/notifications/events?state=unread&limit=10', request.signal),
       ]);
       if (sessionData && 'session' in sessionData) {
         store.activeSession = sessionData.session || null;
@@ -309,7 +311,8 @@
       syncDisplay();
       announceMascotNotices();
     } finally {
-      fetching = false;
+      clearTimeout(timeout);
+      activeRead = null;
     }
   };
 
@@ -347,6 +350,11 @@
     }
   };
 
+  const onVisibilityChange = () => {
+    if (document.hidden) activeRead?.abort();
+    else void refresh();
+  };
+
   const onAreaChange = (event) => {
     if (event.detail?.area === 'development') acknowledgeReviews();
   };
@@ -376,9 +384,7 @@
     document.addEventListener('petit:working-task', () => { void refresh(); });
     window.addEventListener('petit:area-change', onAreaChange);
     window.addEventListener('petit:mascot-web-ready', announceMascotNotices);
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) void refresh();
-    });
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     tickTimer = setInterval(() => {
       if (!store.ephemeral && store.activeSession?.status === 'active') {
@@ -401,6 +407,8 @@
     acknowledgeReviews,
     setState: (state, overrides) => island?.setState(state, overrides),
     destroy() {
+      activeRead?.abort();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (pollTimer) clearInterval(pollTimer);
       if (tickTimer) clearInterval(tickTimer);
       if (noticeTimer) clearTimeout(noticeTimer);

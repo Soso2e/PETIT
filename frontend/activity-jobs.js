@@ -126,7 +126,7 @@
       + (data.excludesCoding ? " · Coding Jobsは別一覧" : "");
   };
 
-  let loading = false;
+  let inFlight = null;
   let loadedAt = 0;
   let lastSuccessfulUpdate = null;
   const freshness = document.createElement("p");
@@ -140,13 +140,15 @@
       : "最終取得: 未取得" + (failed ? " · 取得失敗" : "");
   };
   const load = async (force = false) => {
-    if (loading || (!force && Date.now() - loadedAt < 30000)) return;
-    loading = true;
+    if (panel.hidden || document.hidden || inFlight || (!force && Date.now() - loadedAt < 30000)) return;
+    const request = new AbortController();
+    inFlight = request;
+    const timeout = setTimeout(() => request.abort(new DOMException("取得がタイムアウトしました。", "TimeoutError")), 10000);
     refresh.disabled = true;
     state.textContent = "状態を更新中…";
     try {
       const response = await fetch("/api/activity/jobs?limit=30", {
-        credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10000),
+        credentials: "same-origin", cache: "no-store", signal: request.signal,
       });
       if (!response.ok) throw new Error(response.status === 401
         ? "管理者ログインが必要です。" : "Activity取得失敗（HTTP " + response.status + "）");
@@ -155,11 +157,13 @@
       lastSuccessfulUpdate = new Date(loadedAt);
       showFreshness();
     } catch (error) {
+      if (error.name === "AbortError") return;
       state.textContent = error.message || "Activityを取得できません。";
       showFreshness(true);
     } finally {
       refresh.disabled = false;
-      loading = false;
+      clearTimeout(timeout);
+      inFlight = null;
     }
   };
 
@@ -169,12 +173,16 @@
     if (document.visibilityState === "visible" && !panel.hidden) void load(true);
   };
   window.setInterval(poll, 30000);
-  document.addEventListener("visibilitychange", poll);
   refresh.addEventListener("click", () => void load(true));
   filter.addEventListener("change", () => { if (lastPayload) render(lastPayload); });
   jobLookup.addEventListener("input", () => { if (lastPayload) render(lastPayload); });
   window.addEventListener("petit:area-change", (event) => {
     if (event.detail?.area === "development") void load();
+    else inFlight?.abort();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) inFlight?.abort();
+    else void load();
   });
   window.PetitActivityJobs.reload = () => load(true);
   if (!panel.hidden) void load();

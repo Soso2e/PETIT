@@ -245,6 +245,15 @@ def test_api_auth_proposal_diff_and_manual_completion(repository, client, monkey
     entry, = diff["entries"]
     assert (entry["path"], entry["status"], entry["additions"], entry["deletions"]) == ("main.py", "modified", 1, 1)
     assert "+VALUE = 2" in entry["diff"] and entry["truncated"] is False
+    changes_url = f"/api/coding/jobs/{job_id}/changes"
+    manifest = client.get(changes_url).json()
+    assert manifest == {"entries": [{
+        "path": "main.py", "status": "modified", "additions": 1,
+        "deletions": 1, "binary": False, "has_diff": True,
+    }]}
+    file_result = client.get(changes_url + "/file", params={"path": "main.py"}).json()
+    assert file_result == entry
+    assert client.get(changes_url + "/file", params={"path": "unchanged.txt"}).status_code == 404
     completed=client.post(f"/api/coding/jobs/{job_id}/complete").json()
     assert completed["status"] == "completed" and completed["tests"] == "not_run"
     assert completed["task_id"] is None

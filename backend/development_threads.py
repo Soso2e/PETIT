@@ -6,6 +6,7 @@ coding_jobs tables. Legacy/unbound jobs are not silently assigned to a thread.
 from __future__ import annotations
 
 from datetime import date as CalendarDate, datetime, timedelta, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -341,7 +342,26 @@ def detail(thread_id):
     ensure_schema()
     owner = _row(thread_id)
     owner["jobs"] = list(reversed(coding_jobs.list_jobs(thread_id)))
+    owner["revision"] = _revision(owner, owner["jobs"])
     return owner
+
+
+def _revision(owner, rows):
+    versions = [(row["id"], row["status"], row["updated_at"], row["cancel_requested"]) for row in rows]
+    fields = [owner["title"], owner["repository"], owner["triage_status"], owner["archived_at"], versions]
+    return sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def revision(thread_id):
+    """Check for changed thread metadata or jobs without reading their bodies or events."""
+    owner = _row(thread_id)
+    with db.get_connection() as connection:
+        rows = connection.execute(
+            "SELECT j.id,j.status,j.updated_at,j.cancel_requested FROM coding_job_routes r "
+            "JOIN coding_jobs j ON j.id=r.job_id WHERE r.thread_id=? ORDER BY r.rowid DESC LIMIT ?",
+            (thread_id, coding_jobs.JOB_LIST_LIMIT),
+        ).fetchall()
+    return {"revision": _revision(owner, reversed(rows))}
 
 
 def _resolve_jst_day(day_str: str | None, *, now: datetime | None = None) -> tuple[CalendarDate, datetime]:

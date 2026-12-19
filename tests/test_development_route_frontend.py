@@ -225,3 +225,14 @@ def test_develop_merged_job_shows_badge_and_reply_bubble():
     css = read("development.css")
     assert ".development-merged-badge" in css
     assert ".development-merge-reply .development-thread-stream" in css
+
+
+def test_develop_checks_revision_before_fetching_history_and_defers_file_bodies():
+    script = read("development.js")
+    periodic = script.rsplit("setInterval(() =>", 1)[1]
+    assert "checkThreadRevision(" in periodic
+    assert "openThread(" not in periodic
+    assert '"/revision"' in script
+    assert ' + "/changes"' in script
+    assert 'changesUrl + "/file?path=" + encodeURIComponent(entry.path)' in script
+    assert ' + "/diff"' not in script

@@ -236,6 +236,11 @@ def thread_detail(thread_id: str):
     return call(development_threads.detail, thread_id)
 
 
+@router.get("/threads/{thread_id}/revision")
+def thread_revision(thread_id: str):
+    return call(development_threads.revision, thread_id)
+
+
 @router.patch("/threads/{thread_id}", dependencies=[Depends(setup_api._same_origin)])
 def update_thread(thread_id: str, payload: DevelopThreadUpdate):
     return call(development_threads.update, thread_id, **payload.model_dump())
@@ -378,20 +383,113 @@ def _diff_entry(name, text, untracked=False):
             "binary": binary, "diff": text, "truncated": False}
 
 
+def _diff_base(job):
+    return job["base_commit"] if job.get("mode") == "git" else "HEAD"
+
+
+def _visible_change_path(workspace, name):
+    try:
+        return jobs.path_for(workspace, name)
+    except (ValueError, OSError):
+        return None
+
+
+def _git_changes(workspace, base):
+    args = ("--no-renames", "--no-ext-diff", "--no-textconv", "-z", base)
+    status_parts = iter(jobs.git(workspace, "diff", "--name-status", *args).removesuffix("\0").split("\0"))
+    statuses = {name: status for status, name in zip(status_parts, status_parts)}
+    stats = {}
+    for row in jobs.git(workspace, "diff", "--numstat", *args).split("\0"):
+        if row:
+            added, deleted, name = row.split("\t", 2)
+            stats[name] = (added, deleted)
+    untracked = jobs.git(workspace, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    entries = []
+    for name in sorted(set(statuses) | (set(untracked) - {""})):
+        if _visible_change_path(workspace, name) is None:
+            continue
+        added, deleted = stats.get(name, ("", ""))
+        entries.append({
+            "path": name,
+            "status": {"A": "added", "D": "deleted"}.get(statuses.get(name, "A"), "modified"),
+            "additions": int(added) if added.isdecimal() else None,
+            "deletions": int(deleted) if deleted.isdecimal() else None,
+            "binary": added == "-",
+            "has_diff": True,
+        })
+    return entries
+
+
+def _scratch_files(workspace):
+    from itertools import islice
+
+    root = Path(workspace)
+    for path in islice(root.rglob("*"), 1000):
+        relative = path.relative_to(root)
+        if relative.parts[0] != ".petit-proposals" and path.is_file():
+            yield str(relative)
+
+
+@router.get("/jobs/{job_id}/changes")
+def changes(job_id: str):
+    job = call(jobs.get, job_id)
+    workspace = job["workspace"]
+    if not workspace:
+        return {"entries": []}
+    if job.get("mode") == "pc":
+        return {"entries": [
+            {"path": name, "status": "file", "additions": None, "deletions": None,
+             "binary": False, "has_diff": False}
+            for name in _scratch_files(workspace) if _visible_change_path(workspace, name) is not None
+        ]}
+    return {"entries": call(_git_changes, workspace, _diff_base(job))}
+
+
+def _read_git_diff(workspace, base, name, path):
+    tracked = jobs.git(workspace, "--literal-pathspecs", "ls-files", "--", name).strip()
+    untracked = not (tracked or not path.exists())
+    if not untracked:
+        return jobs.git(workspace, "--literal-pathspecs", "diff", "--no-renames",
+                        "--no-ext-diff", "--no-textconv", base, "--", name), False, False
+    with path.open("rb") as source:
+        content = source.read(50001)
+    text = content[:50000].decode("utf-8", "replace")
+    return "New file: " + name + "\n" + text + "\n", True, len(content) > 50000
+
+
+@router.get("/jobs/{job_id}/changes/file")
+def file_diff(job_id: str, path: str):
+    job = call(jobs.get, job_id)
+    workspace = job["workspace"]
+    if not workspace or job.get("mode") == "pc":
+        raise HTTPException(404, "表示できる差分がありません。")
+    base = _diff_base(job)
+    target = _visible_change_path(workspace, path)
+    if target is None:
+        raise HTTPException(404, "変更ファイルが見つかりません。")
+    changed = call(jobs.git, workspace, "--literal-pathspecs", "diff",
+                   "--no-renames", "--no-ext-diff", "--no-textconv", "--name-only", "-z", base, "--", path)
+    if path not in changed.split("\0"):
+        untracked = call(jobs.git, workspace, "--literal-pathspecs", "ls-files",
+                         "--others", "--exclude-standard", "-z", "--", path)
+        if path not in untracked.split("\0"):
+            raise HTTPException(404, "変更ファイルが見つかりません。")
+    piece, untracked, clipped = call(_read_git_diff, workspace, base, path, target)
+    entry = _diff_entry(path, piece, untracked)
+    entry.update(diff=piece[:100000], truncated=clipped or len(piece) > 100000)
+    return entry
+
+
 @router.get("/jobs/{job_id}/diff")
 def diff(job_id: str):
     job = call(jobs.get, job_id)
     if not job["workspace"]:return {"files": [], "diff": "", "truncated": False, "entries": []}
     if job.get("mode") == "pc":
-        from pathlib import Path
-        from itertools import islice
-        root = Path(job["workspace"])
-        files = [str(path.relative_to(root)) for path in islice(root.rglob("*"), 1000)
-                 if path.is_file() and path.relative_to(root).parts[0] != ".petit-proposals"]
+        files = list(_scratch_files(job["workspace"]))
         entries = [{"path": name, "status": "file", "additions": None, "deletions": None,
                     "binary": False, "diff": "", "truncated": False} for name in files]
         return {"files": files, "diff": "", "truncated": False, "entries": entries}
-    base = job["base_commit"] if job.get("mode") == "git" else "HEAD"
+    base = _diff_base(job)
     changed = call(jobs.changed, job["workspace"], base)
     pieces = []
     visible_files = []
@@ -403,12 +501,7 @@ def diff(job_id: str):
         except (ValueError, OSError):
             continue
         visible_files.append(name)
-        tracked = jobs.git(job["workspace"], "ls-files", "--", name).strip()
-        untracked = not (tracked or not path.exists())
-        if untracked:
-            piece = "New file: " + name + "\n" + path.read_bytes()[:50000].decode("utf-8", "replace") + "\n"
-        else:
-            piece = jobs.git(job["workspace"], "diff", "--no-ext-diff", "--no-textconv", base, "--", name)
+        piece, untracked, _ = call(_read_git_diff, job["workspace"], base, name, path)
         pieces.append(piece)
         entry = _diff_entry(name, piece, untracked)
         # Counts cover the whole file; only the body shown in the list shares the response budget.

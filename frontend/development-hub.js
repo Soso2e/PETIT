@@ -111,18 +111,20 @@
     return card;
   };
 
-  let loading = false;
+  let inFlight = null;
   let lastLoaded = 0;
   let requestNumber = 0;
   const load = async (force = false) => {
-    if (loading || (!force && Date.now() - lastLoaded < 30000)) return;
-    loading = true;
+    if (panel.hidden || document.hidden || inFlight || (!force && Date.now() - lastLoaded < 30000)) return;
+    const request = new AbortController();
+    inFlight = request;
+    const timeout = setTimeout(() => request.abort(new DOMException("取得がタイムアウトしました。", "TimeoutError")), 10000);
     const current = ++requestNumber;
     refresh.disabled = true;
     state.textContent = "ローカル開発状況を取得中…";
     try {
       const response = await fetch("/api/workspace-context", {
-        credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10000),
+        credentials: "same-origin", cache: "no-store", signal: request.signal,
       });
       if (!response.ok) throw new Error(response.status === 401
         ? "管理者ログインが必要です。" : "接続エラー（HTTP " + response.status + "）");
@@ -145,10 +147,12 @@
         }
       }
     } catch (error) {
+      if (error.name === "AbortError") return;
       state.textContent = error.message || "取得に失敗しました。";
       if (!list.childElementCount) message("表示できません", "接続状態とログイン状態を確認し、更新してください。");
     } finally {
-      loading = false;
+      clearTimeout(timeout);
+      inFlight = null;
       refresh.disabled = false;
     }
   };
@@ -156,6 +160,11 @@
   refresh.addEventListener("click", () => void load(true));
   window.addEventListener("petit:area-change", (event) => {
     if (event.detail?.area === "development") void load();
+    else inFlight?.abort();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) inFlight?.abort();
+    else void load();
   });
   window.PetitDevelopmentHub.reload = () => load(true);
   window.setInterval(() => {
