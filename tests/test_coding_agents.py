@@ -112,6 +112,7 @@ def test_antigravity_git_uses_one_native_turn(monkeypatch, tmp_path, status):
 
 
 def test_codex_git_uses_native_workspace_tools(monkeypatch, tmp_path):
+    monkeypatch.delenv("PETIT_CODEX_HOME", raising=False)
     class DevelopmentRPC(FakeRPC):
         def __init__(self, *, workspace, development):
             assert workspace == tmp_path and development
@@ -121,13 +122,16 @@ def test_codex_git_uses_native_workspace_tools(monkeypatch, tmp_path):
     FakeRPC.scripts = [[delta("検査を実施しました。"), complete()]]
     monkeypatch.setattr(codex_brain, "RPC", DevelopmentRPC)
     phases = []
+    on_session = Mock()
     assert coding_agents.run_git("codex", {"model": "gpt-6.2-sol"}, "目的", tmp_path,
-                                 lambda: None, phases.append) == "検査を実施しました。"
+                                 lambda: None, phases.append, on_session=on_session) == "検査を実施しました。"
     client = FakeRPC.clients[0]
     assert client.closed
     params = next(params for method, params in client.requests if method == "thread/start")
     assert params["sandbox"] == "danger-full-access" and "permissions" not in params
     assert "dynamicTools" not in params
+    assert params["ephemeral"] is True
+    on_session.assert_not_called()
     assert phases[-1] == "model_response"
 
 
@@ -206,6 +210,7 @@ def test_antigravity_git_resumes_only_the_same_conversation(monkeypatch, tmp_pat
 
 
 def test_codex_git_persists_and_resumes_thread(monkeypatch, tmp_path):
+    monkeypatch.setenv("PETIT_CODEX_HOME", str(tmp_path / "codex-home"))
     class DevelopmentRPC(FakeRPC):
         def __init__(self, *, workspace, development):
             super().__init__(workspace=workspace)
@@ -231,6 +236,22 @@ def test_codex_git_persists_and_resumes_thread(monkeypatch, tmp_path):
     with pytest.raises(coding_agents.antigravity_cli_brain.CLIError) as exc:
         coding_agents.run_git(*args, resume="gone")
     assert exc.value.reason == "resume_unavailable" and FakeRPC.clients[2].closed
+
+
+def test_codex_pc_uses_ephemeral_thread_when_home_is_shared(monkeypatch, tmp_path):
+    monkeypatch.setenv("PETIT_CODEX_HOME", str(tmp_path / ".codex"))
+    monkeypatch.setattr(codex_brain.Path, "home", lambda: tmp_path)
+    FakeRPC.clients = []
+    FakeRPC.scripts = [[delta("調査完了"), complete()]]
+    monkeypatch.setattr(codex_brain, "RPC", FakeRPC)
+    on_session = Mock()
+
+    assert coding_agents.run_pc("codex", {}, "目的", tmp_path, Mock(), lambda: None, Mock(),
+                                on_session=on_session) == "調査完了"
+    params = next(params for method, params in FakeRPC.clients[0].requests if method == "thread/start")
+    assert params["ephemeral"] is True and params["permissions"] == codex_brain.PERMISSIONS
+    assert params["dynamicTools"]
+    on_session.assert_not_called()
 
 
 def test_structured_run_publishes_stream_activity_and_progress_details(monkeypatch):
