@@ -7,7 +7,7 @@
 - Chat は、対象の登録名が[現在状況](../core/ambient-context.md)に出ていればそれを使い、出ていない・曖昧な場合は `list_coding_repositories` で確認してから、`propose_development_job` に利用者の依頼（原文。会話の文脈がないと分からない対象や前提だけを補う）、対象、モデルと Effort を渡す。Webでは `proposed` カードが返信内と Develop に表示され開始操作で `queued` に進む。Discord では専用の開発スレッド（`dev_thread_id`）を発行（または既存 `dev_thread_id` を指定して継続）して即座に `queued` へ入れ、会話をブロックせず `dev_thread_id` を添えて返信する。ジョブ終了時は依頼元の Discord チャンネルへ結果と `dev_thread_id` を通知する。`list_development_threads` と `get_coding_task_status`（`job_id` または `dev_thread_id` 指定）で後からスレッドと進捗を追える。
 - DeepSeekのFront Brainは[委譲スキル](../../backend/skills/compact-cli-handoff/SKILL.md)を読む。開発ジョブでは、利用者が言っていない制約・手順・完了条件を足さない（#489）。一般作業の委譲（`delegate_to_agent`）は、目的、必須の制約、完了条件に絞って依頼する。
 - Git開発ジョブは依頼を1回のCLIセッションで実行する。CLIへ渡すのは依頼文と短い補足1文だけで（変更を伴う作業が終わればpushとPR作成を行う／mergeは依頼に含まれる場合だけ行う／結果を日本語で報告する）、進め方・検査・commitの判断はCLIとリポジトリの指示ファイルに任せる。実行全体の上限は60分（`PETIT_CODING_JOB_TIMEOUT_MINUTES`）。上限に達したジョブは失敗になり、「続きから再開」で同じ会話の続きを依頼できる。CLIがすでに変更を加えている可能性があるため、失敗したセッションは自動再実行しない。PCモードのAntigravityはCore Tool向けの構造化応答と応答単位の再試行を使う。
-- 同じ開発スレッドの次のGit開発ジョブは、リポジトリの作業場所とブランチ・CLIセッションを引き継ぐ（[スレッドの継続](#スレッドの継続)）。
+- 同じ開発スレッドの次のGit開発ジョブは、リポジトリの作業場所・ブランチ・会話の文脈を引き継ぐ（[スレッドの継続](#スレッドの継続)）。
 - Chatの開発カードとDevelopは、管理者向けSSEでCLIの受信・検証・再試行などの進捗文に加え、思考テキスト・実行中ツール名・応答・実行ステップの要約を表示する。Git開発のCLIが使ったツールは、実行したコマンドや対象パスを1行ずつ流し、同じ内容を `cli_tool` イベントとして保存して完了後も読めるようにする（#479）。レビュー待ち（`ready_for_review` / `merged_for_review`）のジョブは、会話上にレビュー完了ボタンと変更ファイル一覧（状態・追加/削除行数）を直接表示し、ファイルを選ぶとその差分が開く。Git開発ジョブでオープンなPRが作成された場合は `merge_ready` フラグを立て、Develop 上に「CI確認後マージ」ボタンを表示する。押下後は `merging` 状態で PR の CI チェック完了を待ってマージし、マージ成功時はレビュー待ち（`ready_for_review`）にせず `completed` にする（CI失敗やマージ失敗時はエラーを表示して `ready_for_review` に戻す）。一方、外部でPRがマージされたことを検知した場合（定期同期・手動同期・完了時検出）は自動で閉じず `merged_for_review`（マージ済み・レビュー待ち）へ遷移させ、未レビューの `ready_for_review` と区別する。`ready_for_review` / `merged_for_review` / `checks_failed` / `interrupted` は `POST /api/coding/jobs/{job_id}/complete`（またはエージェントツール `complete_coding_task`）で理由メモ（`review_note`）と実施者（`reviewed_by`）を記録して `completed` に閉じられる。リポジトリ／会話の表示中は、戻るボタンが画面上部に追従する。保存済みの結果・差分・承認はジョブ詳細から取得する。CLIの生JSONや読み取ったファイル本文は進捗配信・イベントに保存しない。
 - ジョブがレビュー待ち・チェック失敗・失敗・PC操作の承認待ち・再起動での中断になると、通知カテゴリ `development`（初期OFF）の通知イベントを1件作る（#483）。文面は状態だけで、依頼内容・パス・CLIの出力は含めない。リンク（`?view=development&dev_thread=<スレッドID>`）からDevelopの該当スレッドが開く。利用者自身の取消とレビュー完了は通知しない。通知を作れなくてもジョブの状態は変えない。上部のIslandは、承認待ちと直近24時間の失敗・チェック失敗・中断も表示する（[Islandの表示](../ui/morph-island.md)）。
 - Develop のフォームは管理者の送信で `queued` を作る。以降はどちらも同じ Coding Job Worker が処理し、同じリポジトリで `running` のジョブがある場合だけ順番待ち（`queued`）にして、異なるリポジトリやリポジトリ指定なしのPCタスクは並行して実行する。順番待ち（`queued`・未取消）のジョブは実行開始前であれば `PATCH /api/coding/jobs/{job_id}` および Develop 画面から依頼テキスト（`goal`）を編集でき、編集時にすでに実行が始まっていた場合は `409 Conflict` を返す。
@@ -20,12 +20,13 @@
 
 - 引き継ぐ条件は、同じスレッド・同じリポジトリ・同じCLIで、前回ジョブのセッションIDがあること。CLIのセッションは、HEADが動いても1つの開発スレッドにつき1つを保つ（#612）。今回の開始コミットが前回ジョブの開始コミットから終了時のHEADまでの範囲にあれば、そのまま依頼文だけを渡す（#481）。利用者や他のスレッドのジョブがそれ以外へHEADやブランチを動かした場合も、セッションは再開し、前回と今回のブランチ・コミットを示す「作業場所の変更通知」と、作業前にGitの状態を確認する指示を依頼文の前に添える。このときの進捗は `workspace_ready` と `session_resumed` になる。
 - 終了時のHEADは、ジョブの終了時（成功・失敗・取消）に `coding_job_heads` へ保存する。Core の再起動で `interrupted` にしたジョブは、再起動時点の作業場所のHEADを保存する。記録がないジョブは、開始コミットが同じ場合だけ引き継ぐ。
-- CLIが報告した自身のセッションIDを `coding_job_sessions` にジョブ単位で保存する（Claude Code の `session_id`、Antigravity CLI の `conversation_id`、Codex の Thread ID）。保存するのはIDだけで、会話の本文はCLI側にある。
+- CLIの永続セッションを利用する場合は、CLIが報告したセッションIDを `coding_job_sessions` にジョブ単位で保存する（Claude Code の `session_id`、Antigravity CLI の `conversation_id`、専用ホームを使うCodexの Thread ID）。会話の本文はCLI側にある。
+- Codexで標準の `~/.codex` を共有する Git / PC モードの開発ジョブは、一時スレッドで実行する。Codexの対話一覧への追加を防ぎ、PETITが保存した直近の依頼・結果の要約で文脈をつなぐ。PC操作の承認後は、元の依頼と承認・実行結果も渡す。開発スレッドに保存済みのCodexセッションIDは参照せず、`PETIT_CODEX_HOME` が標準とは別のディレクトリを指す環境では永続セッションを利用する（#671）。
 - 次のジョブが同じCLIなら、そのセッションを再開し（`claude --resume`、`agy --conversation`、Codex `thread/resume`）、今回の依頼文だけを渡す。別のCLIへ切り替えた場合はセッションを渡さず、スレッドの直近履歴の要約と「作業場所を引き継いでいる」旨を渡す。
 - CLIが作業を始める前にセッションの再開を拒否した場合に限り、同じジョブ内で1回だけ新しいセッションを開始し、履歴の要約を渡す。作業開始後の失敗は従来どおり自動再実行しない。
 - 中断・失敗・取消・チェック失敗で終わった最新のジョブには「続きから再開」ボタンを表示する。押すと、同じスレッド・同じモデル設定で続きの依頼を新しいジョブとして送る。自動では再実行しない。
 - Developの詳細にはCoreの静的チェックとCLIのコマンド検証を表示する。Git差分の静的チェックには、リポジトリで有効な `core.autocrlf` を使う。保存済みの結果は実行時点の記録として残す。
-- 進捗には `workspace_continued` / `session_resumed` / `session_restarted` を記録する。PCモードのジョブも `coding_job_sessions` にセッションIDを保存し、承認後の再開時や同じ開発スレッド・同じ対象・同じCLIでの継続時はセッションを再開して引き継ぐ（`resume_unavailable` 時は1回だけ新規セッションで再開する）。作業場所はジョブごとの scratch を使う。
+- 進捗には `workspace_continued` / `session_resumed` / `session_restarted` を記録する。PCモードで永続セッションを利用するジョブも、承認後の再開時や同じ開発スレッド・同じ対象・同じCLIでの継続時は保存したセッションを再開する（`resume_unavailable` 時は1回だけ新規セッションで再開する）。作業場所はジョブごとの scratch を使う。
 - 最終活動（最新ジョブの更新日時、ジョブがなければスレッドの作成日時）から30日経過した開発スレッドは、未完了ジョブがない場合に限り自動でアーカイブ（`archived_at`）し、Develop の一覧・件数から非表示にする。ジョブ記録や会話履歴自体は DB に保持し、同じスレッドで新たに開発ジョブが登録された場合は一覧へ再表示する。
 
 ## モデルと利用枠

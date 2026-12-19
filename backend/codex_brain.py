@@ -25,6 +25,11 @@ def _configured_home():
     return Path(override).expanduser().resolve() if override else None
 
 
+def has_dedicated_home() -> bool:
+    home = _configured_home()
+    return home is not None and home != (Path.home() / ".codex").resolve()
+
+
 def instruction_sources(result):
     """Permit the user's normal Codex instructions alongside our managed workspace."""
     sources = result.get("instructionSources")

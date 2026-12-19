@@ -123,6 +123,10 @@ def _resume_unavailable(label):
     return antigravity_cli_brain.CLIError("resume_unavailable", label + "の前回セッションを再開できませんでした。")
 
 
+def supports_session_resume(provider):
+    return provider != "codex" or codex_brain.has_dedicated_home()
+
+
 def run_git(provider, target, goal, workspace, check, progress, *, resume=None, on_session=None, extra_dirs=(), note=GIT_NATIVE_NOTE):
     """One native CLI turn in the job checkout.
 
@@ -680,10 +684,13 @@ def _run_codex(client, target, goal, invoke, check, progress, catalog, instructi
             "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "arguments_json": {"type": "string"}},
                 "required": ["name", "arguments_json"], "additionalProperties": False}}]}
     if development:
-        # Persisted so that the next job in the same checkout can resume this thread.
-        params = {"cwd": str(client.workspace), "sandbox": "danger-full-access", "approvalPolicy": "never"}
+        params = {"cwd": str(client.workspace), "sandbox": "danger-full-access", "approvalPolicy": "never",
+                  "ephemeral": True}
     if target.get("model"):params["model"] = target["model"]
-    save_session = development or persist_session
+    # A durable app-server thread in the desktop's Codex home appears in its conversation history.
+    save_session = (development or persist_session) and supports_session_resume("codex")
+    if resume and not save_session:
+        raise _resume_unavailable("Codex")
     if save_session and resume:
         try:
             started = client.request("thread/resume", {**params, "threadId": resume, "excludeTurns": True})
