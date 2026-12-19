@@ -175,6 +175,7 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     enabled             INTEGER NOT NULL DEFAULT 1,
     timezone            TEXT NOT NULL DEFAULT 'Asia/Tokyo',
     allowed_channels    TEXT NOT NULL DEFAULT '',
+    no_mention_channels TEXT NOT NULL DEFAULT '',
     reminder_channel_id TEXT,
     daily_call_limit    INTEGER NOT NULL DEFAULT 50,
     daily_token_limit   INTEGER NOT NULL DEFAULT 60000,
@@ -259,6 +260,12 @@ def _connect(guild_id: str, *, create: bool = False) -> sqlite3.Connection:
     if create:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+    else:
+        try:
+            conn.execute("ALTER TABLE guild_settings ADD COLUMN no_mention_channels TEXT NOT NULL DEFAULT ''")
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass  # already migrated
     return conn
 
 
@@ -542,10 +549,21 @@ class GuildSetupRequest(BaseModel):
     permissions: int | None = None
     timezone: str = Field(default=DEFAULT_TIMEZONE, max_length=64)
     allowed_channels: list[str] = Field(default_factory=list, max_length=50)
+    no_mention_channels: list[str] = Field(default_factory=list, max_length=50)
     reminder_channel_id: str | None = Field(default=None, max_length=40, pattern=r"^[0-9]+$")
     daily_call_limit: int = Field(default=DEFAULT_DAILY_CALL_LIMIT, ge=1, le=10000)
     daily_token_limit: int = Field(default=DEFAULT_DAILY_TOKEN_LIMIT, ge=100, le=10_000_000)
     user_hourly_limit: int = Field(default=DEFAULT_USER_HOURLY_LIMIT, ge=1, le=1000)
+
+
+class GuildChannelRequest(BaseModel):
+    interaction_id: str = Field(default="0", min_length=1, max_length=40, pattern=r"^[0-9]+$")
+    guild_id: str = Field(min_length=1, max_length=40, pattern=r"^[0-9]+$")
+    author_id: str = Field(min_length=1, max_length=40, pattern=r"^[0-9]+$")
+    manage_guild: bool = False
+    permissions: int | None = None
+    action: str = Field(default="list", max_length=20)
+    channel_id: str | None = Field(default=None, max_length=40, pattern=r"^[0-9]+$")
 
 
 class GuildResetRequest(BaseModel):
@@ -584,17 +602,22 @@ def setup_guild(body: GuildSetupRequest, authorization: str | None = Header(defa
     for ch in body.allowed_channels:
         if not GUILD_ID_RE.match(ch):
             raise HTTPException(400, "allowed_channels のチャンネルIDが不正です。")
+    for ch in body.no_mention_channels:
+        if not GUILD_ID_RE.match(ch):
+            raise HTTPException(400, "no_mention_channels のチャンネルIDが不正です。")
     channels_csv = ",".join(dict.fromkeys(body.allowed_channels))
+    no_mention_csv = ",".join(dict.fromkeys(body.no_mention_channels))
     now = _now_iso()
     with request_context.guild_mode(guild_id=body.guild_id):
         with closing(_connect(body.guild_id, create=True)) as conn, conn:
             conn.execute(
                 "INSERT INTO guild_settings("
-                "guild_id,enabled,timezone,allowed_channels,reminder_channel_id,"
+                "guild_id,enabled,timezone,allowed_channels,no_mention_channels,reminder_channel_id,"
                 "daily_call_limit,daily_token_limit,user_hourly_limit,created_at,updated_at"
-                ") VALUES(?,1,?,?,?,?,?,?,?,?) "
+                ") VALUES(?,1,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(guild_id) DO UPDATE SET "
                 "enabled=1,timezone=excluded.timezone,allowed_channels=excluded.allowed_channels,"
+                "no_mention_channels=excluded.no_mention_channels,"
                 "reminder_channel_id=excluded.reminder_channel_id,"
                 "daily_call_limit=excluded.daily_call_limit,daily_token_limit=excluded.daily_token_limit,"
                 "user_hourly_limit=excluded.user_hourly_limit,updated_at=excluded.updated_at",
@@ -602,6 +625,7 @@ def setup_guild(body: GuildSetupRequest, authorization: str | None = Header(defa
                     body.guild_id,
                     tz_name,
                     channels_csv,
+                    no_mention_csv,
                     body.reminder_channel_id,
                     body.daily_call_limit,
                     body.daily_token_limit,
@@ -944,3 +968,94 @@ def guild_usage(guild_id: str, authorization: str | None = Header(default=None))
             "daily_token_limit": int(settings_row["daily_token_limit"]),
             "user_hourly_limit": int(settings_row["user_hourly_limit"]),
         }
+
+
+@router.get("/api/guild/{guild_id}/no-mention-channels")
+def guild_no_mention_channels(guild_id: str, authorization: str | None = Header(default=None)) -> dict:
+    """Return the list of channel IDs where the Bot responds without @mention."""
+    discord_api._authorize(authorization)
+    if not GUILD_ID_RE.match(guild_id):
+        raise HTTPException(400, "guild_id が不正です。")
+    with request_context.guild_mode(guild_id=guild_id):
+        if not is_configured(guild_id):
+            return {"guild_id": guild_id, "no_mention_channel_ids": []}
+        try:
+            with closing(_connect(guild_id)) as conn:
+                row = conn.execute(
+                    "SELECT no_mention_channels FROM guild_settings WHERE guild_id=?",
+                    (guild_id,),
+                ).fetchone()
+        except FileNotFoundError:
+            return {"guild_id": guild_id, "no_mention_channel_ids": []}
+        if not row:
+            return {"guild_id": guild_id, "no_mention_channel_ids": []}
+        channels = [c.strip() for c in (row["no_mention_channels"] or "").split(",") if c.strip()]
+        return {"guild_id": guild_id, "no_mention_channel_ids": channels}
+
+
+@router.post("/api/guild/channel")
+def guild_channel_settings(body: GuildChannelRequest, authorization: str | None = Header(default=None)) -> dict:
+    """Add, remove, or list channels where the Bot responds without @mention."""
+    discord_api._authorize(authorization)
+    _require_guild_mode()
+
+    action = str(body.action or "list").strip().lower()
+    if action not in {"add", "remove", "list"}:
+        raise HTTPException(400, "action は add / remove / list のいずれかを指定してください。")
+
+    if action in {"add", "remove"}:
+        _require_manage_guild(manage_guild=body.manage_guild, permissions=body.permissions)
+        if not body.channel_id:
+            raise HTTPException(400, "channel_id を指定してください。")
+
+    with request_context.guild_mode(guild_id=body.guild_id):
+        if not is_configured(body.guild_id):
+            return {"mode": "guild", "status": "unconfigured", "reply": UNSET_GUIDE}
+        with closing(_connect(body.guild_id)) as conn:
+            row = conn.execute(
+                "SELECT no_mention_channels FROM guild_settings WHERE guild_id=?",
+                (body.guild_id,),
+            ).fetchone()
+        if not row:
+            return {"mode": "guild", "status": "unconfigured", "reply": UNSET_GUIDE}
+
+        current = [c.strip() for c in (row["no_mention_channels"] or "").split(",") if c.strip()]
+
+        if action == "list":
+            if not current:
+                reply = (
+                    "メンションなし返答チャンネルは設定されていません。\n"
+                    "`/petit channel action:add` で追加するとそのチャンネルではメンションなしでも応答します。"
+                )
+            else:
+                mentions = " ".join(f"<#{c}>" for c in current)
+                reply = f"メンションなし返答チャンネル（{len(current)}件）:\n{mentions}"
+            return {"mode": "guild", "status": "completed", "reply": reply, "no_mention_channel_ids": current}
+
+        if action == "add":
+            if body.channel_id not in current:
+                current.append(body.channel_id)
+                new_csv = ",".join(dict.fromkeys(current))
+                with closing(_connect(body.guild_id)) as conn, conn:
+                    conn.execute(
+                        "UPDATE guild_settings SET no_mention_channels=?, updated_at=? WHERE guild_id=?",
+                        (new_csv, _now_iso(), body.guild_id),
+                    )
+            reply = (
+                f"<#{body.channel_id}> をメンションなし返答チャンネルに追加しました。"
+                "このチャンネルでは @mention なしでもプティが応答します。"
+                "リマインダー設定・アーカイブ検索もそのまま使えます。"
+            )
+            return {"mode": "guild", "status": "completed", "reply": reply, "no_mention_channel_ids": current}
+
+        # action == "remove"
+        if body.channel_id in current:
+            current = [c for c in current if c != body.channel_id]
+            new_csv = ",".join(current)
+            with closing(_connect(body.guild_id)) as conn, conn:
+                conn.execute(
+                    "UPDATE guild_settings SET no_mention_channels=?, updated_at=? WHERE guild_id=?",
+                    (new_csv, _now_iso(), body.guild_id),
+                )
+        reply = f"<#{body.channel_id}> をメンションなし返答チャンネルから解除しました。"
+        return {"mode": "guild", "status": "completed", "reply": reply, "no_mention_channel_ids": current}

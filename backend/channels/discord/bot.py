@@ -241,6 +241,9 @@ class CoreClient:
     async def admin_command(self, body: dict) -> dict:
         return await self._call("POST", "/api/channels/discord/admins", return_error=True, json=body) or {"reply": UNAVAILABLE}
 
+    async def guild_no_mention_channels(self, guild_id: str) -> dict:
+        return await self._call("GET", f"/api/guild/{guild_id}/no-mention-channels") or {}
+
     async def claim_coding_notices(self) -> dict:
         return await self._call("GET", "/api/channels/discord/coding-notices") or {"notices": []}
 
@@ -799,6 +802,22 @@ async def dispatch_slash_interaction(
         return "このコマンドはサーバー内でのみ使えます。"
     sub, params = parsed
 
+    if sub == "channel":
+        action = str(params.get("action") or "list")
+        channel_param = params.get("channel")
+        body = {
+            "interaction_id": interaction_id,
+            "guild_id": guild_id,
+            "author_id": author_id,
+            "action": action,
+            "manage_guild": manage_guild,
+            "permissions": permissions,
+        }
+        if channel_param:
+            body["channel_id"] = str(channel_param)
+        result = await core.guild_command("channel", body)
+        return str(result.get("reply") or "")
+
     if sub == "archive":
         action = str(params.get("action") or "list")
         if action == "list":
@@ -1017,6 +1036,12 @@ def build_client(core: CoreClient):
             self.tree = app_commands.CommandTree(self)
             self._sync_active: set[str] = set()
             self._last_daily_sync: dict[str, str] = {}
+            self._no_mention_channels: dict[str, frozenset[str]] = {}
+            self._owner_no_mention: frozenset[str] = frozenset(
+                x.strip()
+                for x in os.environ.get("PETIT_DISCORD_OWNER_NO_MENTION_CHANNELS", "").split(",")
+                if x.strip()
+            )
 
         def schedule_guild_sync(
             self,
@@ -1074,6 +1099,7 @@ def build_client(core: CoreClient):
             self.loop.create_task(self.reminder_loop())
             self.loop.create_task(self.coding_notice_loop())
             self.loop.create_task(self.archive_sync_loop())
+            self.loop.create_task(self.no_mention_refresh_loop())
 
         async def close(self):
             await archive_buffer.stop()
@@ -1137,6 +1163,19 @@ def build_client(core: CoreClient):
                 except Exception as exc:  # noqa: BLE001 - keep polling
                     log.warning("coding notice poll failed: %s", type(exc).__name__)
                 await asyncio.sleep(interval)
+
+        async def no_mention_refresh_loop(self):
+            await self.wait_until_ready()
+            while not self.is_closed():
+                try:
+                    for guild in list(self.guilds):
+                        gid = str(guild.id)
+                        data = await core.guild_no_mention_channels(gid)
+                        ids = data.get("no_mention_channel_ids") or []
+                        self._no_mention_channels[gid] = frozenset(str(c) for c in ids)
+                except Exception as exc:  # noqa: BLE001 - keep running
+                    log.debug("no-mention channel refresh failed: %s", type(exc).__name__)
+                await asyncio.sleep(300)  # refresh every 5 minutes
 
         async def archive_sync_loop(self):
             await self.wait_until_ready()
@@ -1235,6 +1274,21 @@ def build_client(core: CoreClient):
                          user: discord.User | None = None):
         pass
 
+    @petit_group.command(name="channel", description="メンションなしで応答するチャンネルを設定します（管理者のみ）")
+    @app_commands.describe(
+        action="add=追加 / remove=解除 / list=一覧",
+        channel="追加・解除するチャンネル",
+    )
+    @app_commands.choices(
+        action=[app_commands.Choice(name=n, value=n) for n in ("add", "remove", "list")]
+    )
+    async def _cmd_channel(
+        interaction: discord.Interaction,
+        action: str = "list",
+        channel: discord.TextChannel | discord.Thread | None = None,
+    ):
+        pass
+
     client.tree.add_command(petit_group)
 
     @client.event
@@ -1249,17 +1303,25 @@ def build_client(core: CoreClient):
         # Background archival ingestion (never delays conversational reply)
         asyncio.create_task(handle_archive_message(message))
 
+        gid = str(message.guild.id) if message.guild else None
+        no_mention: frozenset[str] | None = None
+        if gid:
+            guild_set = client._no_mention_channels.get(gid, frozenset())
+            owner_set = client._owner_no_mention
+            combined = guild_set | owner_set
+            no_mention = combined if combined else None
+
         incoming = Incoming(
             event_id=str(message.id),
             channel_id=str(message.channel.id),
-            guild_id=str(message.guild.id) if message.guild else None,
+            guild_id=gid,
             author_id=str(message.author.id),
             content=message.content or "",
             author_is_bot=bool(message.author.bot),
             mentions_bot=client.user in message.mentions,
             display_name=getattr(message.author, "display_name", "") or "",
         )
-        text = extract(incoming, str(client.user.id))
+        text = extract(incoming, str(client.user.id), no_mention_channel_ids=no_mention)
         if text is None:
             return
         async with message.channel.typing():

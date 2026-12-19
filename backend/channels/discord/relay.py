@@ -32,19 +32,27 @@ class Incoming:
     display_name: str = ""
 
 
-def extract(incoming: Incoming, bot_user_id: str) -> str | None:
+def extract(
+    incoming: Incoming,
+    bot_user_id: str,
+    *,
+    no_mention_channel_ids: set[str] | frozenset[str] | None = None,
+) -> str | None:
     """Return the text to relay, or None when the Bot should stay silent.
 
     DMs are always handled; in guilds explicit mentions or wake words
-    (ぷて, ぷてぃ, ペティット, PETIT) are handled.
+    (ぷて, ぷてぃ, ペティット, PETIT) are handled, as well as any message
+    in a channel listed in no_mention_channel_ids.
     """
     if incoming.author_is_bot:
         return None
     text = re.sub(rf"<@!?{re.escape(bot_user_id)}>", "", incoming.content).strip()
     if not text:
         return None
-    if incoming.guild_id is not None and not incoming.mentions_bot and not has_wake_word(text):
-        return None
+    if incoming.guild_id is not None:
+        in_no_mention = bool(no_mention_channel_ids and incoming.channel_id in no_mention_channel_ids)
+        if not in_no_mention and not incoming.mentions_bot and not has_wake_word(text):
+            return None
     return text
 
 
@@ -220,7 +228,7 @@ def coding_notice_text(item: dict) -> str:
     return f"{header}\n\n{detail}"[:LIMIT]
 
 
-SLASH_SUBCOMMANDS = {"setup", "reset", "me", "forget-me", "archive", "digest", "admin"}
+SLASH_SUBCOMMANDS = {"setup", "reset", "me", "forget-me", "archive", "digest", "admin", "channel"}
 
 
 def parse_slash(data: dict | None) -> tuple[str, dict] | None:

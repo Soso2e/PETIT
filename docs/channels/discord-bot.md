@@ -1,12 +1,92 @@
 # PETIT Discord Bot — 本人専用モードと「サーバー向けプロジェクトモード」
 
-> Status: **目標（方針承認済み 2026-11-08・未実装）** / Last updated: **2026-11-08**
+> Status: **実装済み（v0.46〜v0.70 段階導入済み）** / Last updated: **2026-12-20**
 >
 > 関連: Concept.md §2・§6・§9・§10、[multimodal-discord-plan.md](multimodal-discord-plan.md)（旧計画。PR3/PR4 の Discord 部分を本書が引き継ぐ）、[../brain/agent-home.md](../brain/agent-home.md)
 >
 > Guild モード（§3）は Concept §2 に「副産物」として追記済み（2026-11-08）。owner データとの完全分離が条件。
 >
 > **2026-11-20（#504）**: 当面は本人専用で使う。Guild モードは `PETIT_DISCORD_GUILD_MODE=on` のときだけ動き、既定 off では owner 以外に何も返さない。毎日の進捗投稿（`/petit digest`）は [../life/activity-digest.md](../life/activity-digest.md)。
+
+---
+
+## 0. クイックスタート（最短セットアップ手順）
+
+> 本人専用で使う場合（Owner モード・既定）の最短手順。
+
+### 0.1 Discord Developer Portal での準備
+
+1. <https://discord.com/developers/applications> で New Application を作成し、Bot タブで Bot を追加する。
+2. Bot トークンをコピーして控える（後で `DISCORD_BOT_TOKEN` に使う）。
+3. **Privileged Gateway Intents** の **Message Content Intent** を ON にする（過去ログ収集を使う場合）。DM とメンションだけなら OFF でも可。
+4. OAuth2 → URL Generator で `bot` + `applications.commands` スコープを選び、Bot Permission は「Send Messages / Read Message History（+ 過去ログ収集なら Read Message History）」を付与して招待 URL を生成し、自分のサーバーに Bot を招待する。
+
+### 0.2 自分のユーザー ID とサーバー ID を調べる
+
+1. Discord の設定 → 詳細設定（Advanced）→「開発者モード」を ON にする。
+2. 自分のプロフィールを右クリック → 「ユーザー ID をコピー」。
+3. 使いたいサーバー名を右クリック → 「サーバー ID をコピー」。
+
+### 0.3 環境変数を設定する（Core 側）
+
+```
+PETIT_DISCORD_OWNER_ID=<自分のユーザーID>
+PETIT_DISCORD_OWNER_GUILD_IDS=<サーバーID（カンマ区切りで複数可。空なら DM のみ）>
+PETIT_DISCORD_SERVICE_TOKEN=<python -c "import secrets; print(secrets.token_urlsafe(32))" で生成>
+# 通知を DM で受けたい場合（任意）
+PETIT_DISCORD_NOTIFICATIONS=on
+```
+
+### 0.4 Bot 側の起動
+
+```bash
+pip install -r requirements-discord.txt
+
+# Bot 側の環境変数
+DISCORD_BOT_TOKEN=<控えたトークン>
+PETIT_DISCORD_SERVICE_TOKEN=<Core と同じ値>
+PETIT_CORE_URL=http://127.0.0.1:8000  # Core のアドレス（既定値）
+
+python -m backend.channels.discord
+```
+
+Core を先に起動しておく。Bot は Gateway への外向き接続だけなので Core をインターネットに公開しなくてよい。
+
+### 0.5 動作確認
+
+- Bot の DM に話しかける、または指定サーバーで `@Bot名 今日なにある？` と送る。
+- 応答が来れば完了。
+
+---
+
+## 0.6 メンションなし返答チャンネルの設定（Guild モード）
+
+Guild モード（`PETIT_DISCORD_GUILD_MODE=on`）が有効なサーバーで、特定チャンネルでは `@mention` を省略して会話できるようにする設定。リマインダー登録・アーカイブ検索もそのまま使える。
+
+```
+# チャンネルを追加（Manage Server 権限が必要）
+/petit channel action:add channel:#your-channel
+
+# 解除
+/petit channel action:remove channel:#your-channel
+
+# 一覧確認
+/petit channel action:list
+```
+
+追加後は **最大 5 分**でキャッシュが更新され、そのチャンネルで `@mention` なしのメッセージを Bot が処理するようになる。
+
+#### Owner 専用チャンネル（本人専用 Bot での利用）
+
+Owner モードで常時 `@mention` なしで応答させたい場合は Core 側の環境変数で設定する:
+
+```
+PETIT_DISCORD_OWNER_NO_MENTION_CHANNELS=<チャンネルID（カンマ区切りで複数可）>
+```
+
+Bot 起動時に読み込まれ、そのチャンネルでは Owner の発言をすべて処理する。
+
+---
 
 ---
 
