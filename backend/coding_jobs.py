@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -57,6 +58,8 @@ CREATE TABLE IF NOT EXISTS coding_jobs (
  goal TEXT NOT NULL, status TEXT NOT NULL, workspace TEXT, branch TEXT, summary TEXT NOT NULL DEFAULT '',
  checks_json TEXT NOT NULL DEFAULT '{}', error TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
  review_note TEXT NOT NULL DEFAULT '', reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at TEXT,
+ pre_review_summary TEXT NOT NULL DEFAULT '', pre_review_action TEXT NOT NULL DEFAULT '',
+ pre_review_by TEXT NOT NULL DEFAULT '', pre_review_at TEXT,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS coding_job_events (
@@ -146,11 +149,25 @@ def _ensure_review_columns(connection) -> None:
     )
 
 
+def _ensure_pre_review_columns(connection) -> None:
+    db._ensure_columns(
+        connection,
+        "coding_jobs",
+        {
+            "pre_review_summary": "TEXT NOT NULL DEFAULT ''",
+            "pre_review_action": "TEXT NOT NULL DEFAULT ''",
+            "pre_review_by": "TEXT NOT NULL DEFAULT ''",
+            "pre_review_at": "TEXT",
+        },
+    )
+
+
 def ensure_schema():
     with _lock, db.get_connection() as connection:
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name='coding_pc_actions'").fetchone():
             _migrate_task_id_nullable(connection)
             _ensure_review_columns(connection)
+            _ensure_pre_review_columns(connection)
             connection.execute(SESSION_SCHEMA)
             connection.execute(HEAD_SCHEMA)
             development_pc.ensure_schema(connection)
@@ -160,6 +177,7 @@ def ensure_schema():
             development_pc.ensure_schema(connection)
             _migrate_task_id_nullable(connection)
             _ensure_review_columns(connection)
+            _ensure_pre_review_columns(connection)
             return
         if db._transaction.get() is not None:
             raise ValueError("開発タスク画面を開いて初期化してください。")
@@ -171,6 +189,7 @@ def ensure_schema():
         connection.executescript(SCHEMA + SESSION_SCHEMA + HEAD_SCHEMA + development_pc.ACTION_SCHEMA)
         _migrate_task_id_nullable(connection)
         _ensure_review_columns(connection)
+        _ensure_pre_review_columns(connection)
 
 
 class GitCommandError(ValueError):
@@ -294,6 +313,30 @@ def progress_snapshot(job_id, after=None):
     return job["status"], [(row["seq"], row["kind"]) for row in events]
 
 
+def get_review_category(job):
+    status = job["status"]
+    if status not in REVIEWABLE_STATUSES:
+        return None
+    if status == "merged_for_review":
+        return "merged"
+    if (status == "ready_for_review" and not job["pr"]
+            and job["pre_review_action"] == "close_ok"):
+        return "report"
+    return "decision"
+
+
+def is_review_stale(job):
+    if job["status"] not in REVIEWABLE_STATUSES:
+        return False
+    try:
+        updated = datetime.fromisoformat(job["updated_at"])
+    except (TypeError, ValueError):
+        return False
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - updated >= timedelta(days=3)
+
+
 def get(job_id):
     ensure_schema()
     with db.get_connection() as connection:
@@ -315,6 +358,8 @@ def get(job_id):
     pr = result["checks"].get("pr")
     result["pr"] = pr if isinstance(pr, dict) else None
     result["merge_ready"] = bool(isinstance(pr, dict) and pr.get("merge_ready"))
+    result["review_category"] = get_review_category(result)
+    result["review_stale"] = is_review_stale(result)
     return result
 
 
@@ -810,6 +855,23 @@ def sync_merged_prs(limit: int = 50) -> list[str]:
         except Exception:
             log.debug("Failed to sync PR status for job=%s", row["id"], exc_info=True)
     return transitioned
+
+
+def save_pre_review(job_id: str, *, summary: str, action: str, reviewer: str) -> dict:
+    summary = summary.strip()
+    if not summary:
+        raise ValueError("事前レビューの要約を入力してください。")
+    ensure_schema()
+    with db.write_transaction() as connection:
+        cursor = connection.execute(
+            "UPDATE coding_jobs SET pre_review_summary=?, pre_review_action=?, "
+            "pre_review_by=?, pre_review_at=? "
+            "WHERE id=? AND status IN ('ready_for_review', 'merged_for_review', 'checks_failed', 'interrupted')",
+            (summary, action, reviewer, db.now_iso(), job_id),
+        )
+        if cursor.rowcount != 1:
+            raise JobConflictError("レビュー待ちのジョブに事前レビューを添付できます。")
+    return get(job_id)
 
 
 def complete_job(job_id: str, *, reason: str = "", reviewed_by: str = "") -> dict:
