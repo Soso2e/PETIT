@@ -1583,8 +1583,9 @@ def run_job(job_id):
 
         from . import coding_stream
         extra_dirs = valid_extra_paths(str(root)) if root else []
+        supports_resume = coding_agents.supports_session_resume(job["provider"])
         if modern and not pc:
-            resume = continued["session_id"] if continued else None
+            resume = continued["session_id"] if continued and supports_resume else None
 
             def native(session):
                 if session:
@@ -1615,7 +1616,7 @@ def run_job(job_id):
                 fresh_goal = (development_context(job, extra_dirs=extra_dirs) if modern else job["goal"] + _extra_dirs_note(extra_dirs))
                 if pc_context:
                     fresh_goal = fresh_goal + "\n\n" + pc_context
-                resume = pc_continued["session_id"] if pc_continued else None
+                resume = pc_continued["session_id"] if pc_continued and supports_resume else None
                 resumed_goal = (pc_context or job["goal"]) if (pc_continued and pc_continued["same_job"]) else job["goal"]
 
                 def pc_native(session):

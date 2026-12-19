@@ -1,4 +1,4 @@
-"""Real CLI acceptance of a Develop thread: edit and commit, then continue in the same CLI session.
+"""Real CLI acceptance of a Develop thread: edit and commit, then continue the conversation.
 
 Uses a synthetic repository and an isolated DB under a temporary directory. The production DB,
 settings and repositories are not touched. Each selected CLI runs two short jobs on the user's
@@ -15,7 +15,7 @@ import secrets
 import sys
 import tempfile
 
-MODEL_KEYS = {"claude_code": "claude_opus", "codex": "codex_sol", "antigravity_cli": "gemini_flash"}
+MODEL_KEYS = {"claude_code": "claude_opus", "codex": "codex_sol", "antigravity_cli": "antigravity_hydrogen"}
 
 
 def run_provider(provider, root, jobs, threads, effort):
@@ -27,12 +27,12 @@ def run_provider(provider, root, jobs, threads, effort):
     (repo / "answer.py").write_text("ANSWER = 1\n", encoding="utf-8")
     jobs.git(repo, "add", ".")
     jobs.git(repo, "commit", "-qm", "fixture")
-    from backend import setup_store as settings
+    from backend import coding_agents, setup_store as settings
     settings.update({"coding_roots": [*settings.load()["coding_roots"], str(repo)]})
     start = jobs.git(repo, "rev-parse", "HEAD").strip()
     thread = threads.create(str(repo), "smoke " + provider)["thread_id"]
-    # The token exists only in the first request. A resumed session receives the second request
-    # alone, so finding the token in the second job's output proves the CLI kept its own memory.
+    # The token exists only in the first request. The second job must recover it via
+    # the resumed CLI session or via PETIT's saved history when using a shared Codex home.
     token = "petit-" + secrets.token_hex(4)
 
     def job(name, goal):
@@ -56,7 +56,10 @@ def run_provider(provider, root, jobs, threads, effort):
         "first_job_committed": committed,
         "second_job_ready_for_review": second["status"] == "ready_for_review",
         "workspace_continued_after_commit": "workspace_continued" in kinds,
-        "cli_session_resumed": "session_resumed" in kinds and "session_restarted" not in kinds,
+        "expected_cli_session_mode": (
+            ("session_resumed" in kinds) == coding_agents.supports_session_resume(provider)
+            and "session_restarted" not in kinds
+        ),
         "cli_remembered_first_request": remembered,
         "tool_steps_recorded": bool(steps),
     }
