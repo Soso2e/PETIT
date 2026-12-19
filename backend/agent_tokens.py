@@ -360,7 +360,7 @@ def required_scope_for(method: str, path: str) -> str | None:
         return "conversations:write"
     if method == "POST" and path.startswith("/api/agent-tasks/") and path.endswith("/cancel"):
         return "jobs:write"
-    if method == "POST" and path.startswith("/api/coding/jobs/") and path.endswith("/complete"):
+    if method == "POST" and path.startswith("/api/coding/jobs/") and path.endswith(("/complete", "/pre-review")):
         return "coding:write"
     if method == "POST" and (
         path == "/api/coding/jobs/sync-prs"

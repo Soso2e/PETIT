@@ -1499,6 +1499,13 @@
       bar.className = "development-review-bar";
       const text = append(bar, "div", "");
       append(text, "strong", job.status === "merged_for_review" ? "マージ済み・レビュー待ち" : "レビュー待ち");
+      const category = { decision: "要判断", report: "報告のみ", merged: "マージ済み" }[job.review_category];
+      if (category) append(text, "span", category);
+      if (job.review_stale) append(text, "span", "3日以上レビュー待ち");
+      if (job.pre_review_summary) {
+        append(text, "strong", job.pre_review_action === "close_ok" ? "推奨：閉じてOK" : "推奨：要判断");
+        append(text, "p", job.pre_review_summary);
+      }
       append(text, "span", job.status === "merged_for_review"
         ? "PRはマージ済みです。反映や動作確認が終わったらレビュー完了にしてください。"
         : job.merge_ready

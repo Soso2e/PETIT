@@ -1246,6 +1246,30 @@ def test_sync_merged_prs_moves_unclosed_jobs_to_merged_for_review_without_closin
         assert loaded["reviewed_at"] is None
 
 
+def test_pre_review_keeps_job_open_and_projects_category(client, isolated, development_quota, tmp_path):
+    admin(client)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings.update({"coding_roots": [str(repo)]})
+    job = jobs.create_development("pre-review-case", str(repo), "Goal", direct=True)
+    job_id = job["id"]
+    path = f"/api/coding/jobs/{job_id}/pre-review"
+    payload = {"summary": "テスト通過", "action": "close_ok"}
+    assert client.post(path, json=payload).status_code == 409
+    jobs.finish(job_id, "ready_for_review", summary="Done", checks={"ok": True})
+    assert jobs.get(job_id)["review_category"] == "decision"
+    with db.get_connection() as connection:
+        connection.execute("UPDATE coding_jobs SET updated_at=? WHERE id=?", ("2020-01-01T00:00:00+00:00", job_id))
+    response = client.post(path, json=payload)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "ready_for_review"
+    assert body["review_category"] == "report"
+    assert body["review_stale"] is True
+    assert body["pre_review_summary"] == "テスト通過"
+    assert body["pre_review_by"] == "admin"
+
+
 def test_complete_job_from_all_reviewable_statuses_records_note_and_actor(client, isolated, development_quota, tmp_path):
     admin(client)
     repo = tmp_path / "repo"

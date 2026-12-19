@@ -531,6 +531,8 @@ flowchart LR
     Render --> Review{ready_for_review?}
     Review -->|はい| Bar[折りたたみの外にレビュー完了・merge_ready時はCI確認後マージボタンと変更ファイル一覧]
     Bar --> Files["GET /api/coding/jobs/:id/changes / ファイル名・状態・変更行数"]
+    Bar --> Classification[レビュー区分・3日以上の未確認・事前レビュー要約を表示]
+    PreReview["POST /api/coding/jobs/:id/pre-review"] -->|要約・推奨のみ記録| Classification
     Files --> Select["ファイル行クリック"]
     Select --> Diff["GET /api/coding/jobs/:id/changes/file / 選んだファイルの差分"]
     Diff --> Reopen["同じファイルを再度開くときは表示中の結果を再利用"]
