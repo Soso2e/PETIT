@@ -92,28 +92,30 @@ Bot 起動時に読み込まれ、そのチャンネルでは Owner の発言を
 
 すべてのコマンドは `/petit` 配下に統一されています（旧 `action:` 形式は互換のため内部パースのみ継続サポート）。
 
-| コマンド | 引数（`<必須>` / `[任意]`） | 権限 | 内容 |
-| --- | --- | --- | --- |
-| `/petit setup` | `[timezone] [daily_call_limit] [daily_token_limit]` | サーバー管理 | このサーバーで Guild モードを有効化 |
-| `/petit reset` | なし | サーバー管理 | このサーバーの設定と保存データを削除 |
-| `/petit me` | `[display_name] [role_note] [memo]` | 全員 | 自分のサーバー内プロフィールを確認・更新 |
-| `/petit forget-me` | なし | 全員 | このサーバー内の自分の記録を全消去 |
-| `/petit archive init` | `[time]`（既定 `05:00`） | サーバー管理 | 全チャンネル登録＋全期間スキャン＋毎朝同期 ON |
-| `/petit archive sync` | `[channel] [days]`（`0`=前回続き/全期間） | サーバー管理 | 過去ログを今すぐ同期 |
-| `/petit archive list` | なし | 全員 | 保存対象チャンネルと毎朝同期設定を表示 |
-| `/petit archive schedule` | `[time] [enabled]` | サーバー管理 | 毎朝同期の時刻・ON/OFF を設定 |
-| `/petit archive register` | `<channel>` | サーバー管理 | チャンネルを保存対象に追加 |
-| `/petit archive unregister` | `<channel>` | サーバー管理 | チャンネルを保存対象から除外 |
-| `/petit digest register` | `[time] [day] [channel]` | 持ち主のみ | 毎日の進捗投稿を登録 |
-| `/petit digest unregister` | `[channel]` | 持ち主のみ | 毎日の進捗投稿を解除 |
-| `/petit digest list` | なし | 持ち主のみ | 登録一覧を表示 |
-| `/petit digest preview` | `[day]` | 持ち主のみ | 進捗投稿を今すぐ自分だけに表示 |
-| `/petit admin add` | `<user>` | 初期管理者のみ | PETIT管理者に追加 |
-| `/petit admin remove` | `<user>` | 初期管理者のみ | PETIT管理者から解除 |
-| `/petit admin list` | なし | 初期管理者のみ | PETIT管理者の一覧を表示 |
-| `/petit channel add` | `<channel>` | サーバー管理 | メンションなし応答チャンネルに追加 |
-| `/petit channel remove` | `<channel>` | サーバー管理 | メンションなし応答チャンネルから解除 |
-| `/petit channel list` | なし | 全員 | メンションなし応答チャンネルの一覧を表示 |
+| コマンド | 引数（`<必須>` / `[任意]`） | 権限 | チャット実行 | 内容 |
+| --- | --- | --- | --- | --- |
+| `/petit setup` | `[timezone] [daily_call_limit] [daily_token_limit]` | サーバー管理 | × | このサーバーで Guild モードを有効化 |
+| `/petit reset` | なし | サーバー管理 | × | このサーバーの設定と保存データを削除 |
+| `/petit me` | `[display_name] [role_note] [memo]` | 全員 | ◎ | 自分のサーバー内プロフィールを確認・更新 |
+| `/petit forget-me` | なし | 全員 | ◎ | このサーバー内の自分の記録を全消去 |
+| `/petit archive init` | `[time]`（既定 `05:00`） | サーバー管理 | × | 全チャンネル登録＋全期間スキャン＋毎朝同期 ON |
+| `/petit archive sync` | `[channel] [days]`（`0`=前回続き/全期間） | サーバー管理 | × | 過去ログを今すぐ同期 |
+| `/petit archive list` | なし | 全員 | ◎ | 保存対象チャンネルと毎朝同期設定を表示 |
+| `/petit archive schedule` | `[time] [enabled]` | サーバー管理 | ◎ | 毎朝同期の時刻・ON/OFF を設定 |
+| `/petit archive register` | `<channel>` | サーバー管理 | ◎ | チャンネルを保存対象に追加 |
+| `/petit archive unregister` | `<channel>` | サーバー管理 | ◎ | チャンネルを保存対象から除外 |
+| `/petit digest register` | `[time] [day] [channel]` | 持ち主のみ | × | 毎日の進捗投稿を登録 |
+| `/petit digest unregister` | `[channel]` | 持ち主のみ | × | 毎日の進捗投稿を解除 |
+| `/petit digest list` | なし | 持ち主のみ | × | 登録一覧を表示 |
+| `/petit digest preview` | `[day]` | 持ち主のみ | × | 進捗投稿を今すぐ自分だけに表示 |
+| `/petit admin add` | `<user>` | 初期管理者のみ | × | PETIT管理者に追加 |
+| `/petit admin remove` | `<user>` | 初期管理者のみ | × | PETIT管理者から解除 |
+| `/petit admin list` | なし | 初期管理者のみ | × | PETIT管理者の一覧を表示 |
+| `/petit channel add` | `<channel>` | サーバー管理 | ◎ | メンションなし応答チャンネルに追加 |
+| `/petit channel remove` | `<channel>` | サーバー管理 | ◎ | メンションなし応答チャンネルから解除 |
+| `/petit channel list` | なし | 全員 | ◎ | メンションなし応答チャンネルの一覧を表示 |
+
+> 「チャット実行」が **◎** のコマンドは、Guild モードの DeepSeek 会話から統一ツール `petit_command` 経由で自然言語のまま実行できます（変更系の管理操作は発言者の `Manage Server` 権限を Python 側で再検証します）。**×** の操作は誤爆防止・Bot 側スキャン必須・持ち主/初期管理者専用境界のため、スラッシュコマンドを使ってください。
 
 ---
 

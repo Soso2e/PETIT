@@ -30,6 +30,8 @@ class Incoming:
     author_is_bot: bool
     mentions_bot: bool
     display_name: str = ""
+    manage_guild: bool = False
+    permissions: int | None = None
 
 
 def extract(
@@ -136,6 +138,10 @@ def payload(incoming: Incoming, text: str, channel_context: str = "") -> dict:
         body["display_name"] = incoming.display_name[:120]
     if channel_context.strip():
         body["channel_context"] = channel_context.strip()[:4000]
+    if incoming.manage_guild:
+        body["manage_guild"] = True
+    if incoming.permissions is not None:
+        body["permissions"] = int(incoming.permissions)
     return body
 
 

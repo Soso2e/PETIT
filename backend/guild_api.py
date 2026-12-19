@@ -150,11 +150,57 @@ GUILD_CANCEL_REMINDER_TOOL: dict[str, Any] = {
     },
 }
 
+GUILD_COMMAND_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "petit_command",
+        "description": (
+            "Discordの `/petit` スラッシュコマンド相当の操作をチャットから実行する統一ツール。"
+            "利用できるコマンド: "
+            "me_get（自分の情報確認）, me_update（自分の情報更新: display_name/role_note/memo）, "
+            "forget_me（自分の記録を全消去）, "
+            "channel_list（メンションなし応答チャンネル一覧）, "
+            "channel_add / channel_remove（メンションなし応答チャンネルの追加・解除。サーバー管理権限が必要。channel_id省略時は現在のチャンネル）, "
+            "archive_list（保存対象チャンネルと毎朝同期設定の確認）, "
+            "archive_register / archive_unregister（保存対象チャンネルの追加・解除。サーバー管理権限が必要。channel_id省略時は現在のチャンネル）, "
+            "archive_schedule（毎朝同期の時刻・ON/OFF設定。サーバー管理権限が必要。time=HH:MM, enabled=true/false）。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "enum": [
+                        "me_get",
+                        "me_update",
+                        "forget_me",
+                        "channel_list",
+                        "channel_add",
+                        "channel_remove",
+                        "archive_list",
+                        "archive_register",
+                        "archive_unregister",
+                        "archive_schedule",
+                    ],
+                },
+                "channel_id": {"type": "string", "description": "対象チャンネルID（省略時は現在のチャンネル）"},
+                "display_name": {"type": "string", "description": "me_update時の表示名"},
+                "role_note": {"type": "string", "description": "me_update時の役割メモ"},
+                "memo": {"type": "string", "description": "me_update時の自由メモ"},
+                "time": {"type": "string", "description": "archive_schedule時の時刻（HH:MM）"},
+                "enabled": {"type": "boolean", "description": "archive_schedule時のON/OFF"},
+            },
+            "required": ["command"],
+        },
+    },
+}
+
 GUILD_TOOLS: list[dict[str, Any]] = [
     GUILD_SEARCH_TOOL,
     GUILD_CREATE_REMINDER_TOOL,
     GUILD_LIST_REMINDERS_TOOL,
     GUILD_CANCEL_REMINDER_TOOL,
+    GUILD_COMMAND_TOOL,
 ]
 
 GUILD_SYSTEM_PROMPT = (
@@ -165,6 +211,8 @@ GUILD_SYSTEM_PROMPT = (
     "- サーバー内の出来事・仕様・過去の発言について質問された場合は、まず `search_guild_archive` を呼んで単語検索を行ってください。\n"
     "- 検索結果が空、または質問に答えられる情報が含まれていない場合は、推測や創作をせず「Discordの中に引っかかる情報がありませんでした。」と正直に答えてください。\n"
     "- チャンネルへのリマインダー登録・確認・キャンセルを頼まれた場合は、`create_discord_reminder` / `list_discord_reminders` / `cancel_discord_reminder` を使ってください。日付のみで時刻の指定がない場合は朝09:00として登録されます。メンション先は指定がなければ `user`（本人）、全員宛なら `everyone` を指定してください。\n"
+    "- `/petit me` / `forget-me` / `channel` / `archive list・register・unregister・schedule` 相当の操作を頼まれた場合は `petit_command` を使ってください。権限不足のエラーが返ったらそのまま理由を伝えてください。\n"
+    "- `setup` / `reset` / `archive init` / `archive sync`（過去ログ一括取得）/ `digest` / `admin` はチャットから直接実行できないため、対応するスラッシュコマンドを案内してください。\n"
     "- PETIT の持ち主（owner）の個人データ・予定・タスク・記憶・開発環境には一切アクセスできません。\n"
     "- 簡潔で親しみやすい日本語で答えてください。\n"
 )
@@ -290,9 +338,12 @@ def _day_key(tz_name: str) -> str:
     return datetime.now(tz).strftime("%Y-%m-%d")
 
 
+def _has_manage_guild(*, manage_guild: bool, permissions: int | None) -> bool:
+    return bool(manage_guild or (permissions is not None and (permissions & MANAGE_GUILD_BIT)))
+
+
 def _require_manage_guild(*, manage_guild: bool, permissions: int | None) -> None:
-    has_perm = manage_guild or bool(permissions is not None and (permissions & MANAGE_GUILD_BIT))
-    if not has_perm:
+    if not _has_manage_guild(manage_guild=manage_guild, permissions=permissions):
         raise HTTPException(403, "この操作にはサーバーの「サーバー管理（Manage Server）」権限が必要です。")
 
 
@@ -385,6 +436,151 @@ def _extract_usage(usage_raw: dict[str, Any], messages: list[dict[str, Any]], re
     }
 
 
+def _execute_guild_command(
+    parsed_args: dict[str, Any],
+    *,
+    guild_id: str,
+    channel_id: str | None,
+    author_id: str | None,
+    manage_guild: bool,
+    permissions: int | None,
+) -> dict[str, Any]:
+    cmd = str(parsed_args.get("command") or "").strip().lower()
+    target_ch = str(parsed_args.get("channel_id") or channel_id or "").strip()
+    has_perm = _has_manage_guild(manage_guild=manage_guild, permissions=permissions)
+
+    if cmd == "me_get":
+        if not author_id:
+            return {"ok": False, "error": "発信者を特定できませんでした。"}
+        with closing(_connect(guild_id)) as conn:
+            row = conn.execute(
+                "SELECT user_id, display_name, role_note, memo, updated_at FROM guild_members WHERE user_id=?",
+                (author_id,),
+            ).fetchone()
+        if not row:
+            return {"ok": True, "profile": None, "message": "このサーバーにはまだあなたのプロフィールは登録されていません。"}
+        return {"ok": True, "profile": dict(row)}
+
+    if cmd == "me_update":
+        if not author_id:
+            return {"ok": False, "error": "発信者を特定できませんでした。"}
+        now = _now_iso()
+        with closing(_connect(guild_id)) as conn, conn:
+            existing = conn.execute(
+                "SELECT display_name, role_note, memo FROM guild_members WHERE user_id=?",
+                (author_id,),
+            ).fetchone()
+            cur_name = str(existing["display_name"] or "") if existing else ""
+            cur_role = str(existing["role_note"] or "") if existing else ""
+            cur_memo = str(existing["memo"] or "") if existing else ""
+            new_name = str(parsed_args["display_name"]).strip()[:120] if "display_name" in parsed_args else cur_name
+            new_role = str(parsed_args["role_note"]).strip()[:300] if "role_note" in parsed_args else cur_role
+            new_memo = str(parsed_args["memo"]).strip()[:1000] if "memo" in parsed_args else cur_memo
+            conn.execute(
+                "INSERT INTO guild_members(user_id,display_name,role_note,memo,updated_at) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name,"
+                "role_note=excluded.role_note,memo=excluded.memo,updated_at=excluded.updated_at",
+                (author_id, new_name, new_role, new_memo, now),
+            )
+        return {
+            "ok": True,
+            "profile": {"user_id": author_id, "display_name": new_name, "role_note": new_role, "memo": new_memo},
+            "message": "このサーバー内のあなたのプロフィールを更新しました。",
+        }
+
+    if cmd == "forget_me":
+        if not author_id:
+            return {"ok": False, "error": "発信者を特定できませんでした。"}
+        with closing(_connect(guild_id)) as conn, conn:
+            conn.execute("DELETE FROM guild_members WHERE user_id=?", (author_id,))
+            conn.execute("DELETE FROM guild_conversations WHERE author_id=?", (author_id,))
+        return {"ok": True, "message": "このサーバーに保存されたあなたの記録をすべて消去しました。"}
+
+    if cmd == "channel_list":
+        with closing(_connect(guild_id)) as conn:
+            row = conn.execute(
+                "SELECT no_mention_channels FROM guild_settings WHERE guild_id=?",
+                (guild_id,),
+            ).fetchone()
+        current = [c.strip() for c in ((row["no_mention_channels"] if row else "") or "").split(",") if c.strip()]
+        return {"ok": True, "no_mention_channel_ids": current}
+
+    if cmd in {"channel_add", "channel_remove"}:
+        if not has_perm:
+            return {"ok": False, "error": "この操作にはサーバーの「サーバー管理（Manage Server）」権限が必要です。"}
+        if not target_ch or not target_ch.isdigit():
+            return {"ok": False, "error": "有効なチャンネルIDを指定してください。"}
+        with closing(_connect(guild_id)) as conn, conn:
+            row = conn.execute(
+                "SELECT no_mention_channels FROM guild_settings WHERE guild_id=?",
+                (guild_id,),
+            ).fetchone()
+            if not row:
+                return {"ok": False, "error": UNSET_GUIDE}
+            current = [c.strip() for c in (row["no_mention_channels"] or "").split(",") if c.strip()]
+            if cmd == "channel_add":
+                if target_ch not in current:
+                    current.append(target_ch)
+                msg = f"<#{target_ch}> をメンションなし返答チャンネルに追加しました（最大5分で反映されます）。"
+            else:
+                current = [c for c in current if c != target_ch]
+                msg = f"<#{target_ch}> をメンションなし返答チャンネルから解除しました。"
+            conn.execute(
+                "UPDATE guild_settings SET no_mention_channels=?, updated_at=? WHERE guild_id=?",
+                (",".join(dict.fromkeys(current)), _now_iso(), guild_id),
+            )
+        return {"ok": True, "no_mention_channel_ids": current, "message": msg}
+
+    if cmd in {"archive_list", "archive_register", "archive_unregister", "archive_schedule"}:
+        from . import archive_api
+        from .discord_archive.allowlist import (
+            allowlist_path,
+            get_sync_configs,
+            read_state,
+            set_registrations,
+            set_sync_config,
+            validate_sync_time,
+        )
+
+        archive_dir = archive_api.get_archive_dir()
+        target_zone = archive_api.resolve_zone(guild_id, None, author_id or "")
+
+        if cmd == "archive_list":
+            state = read_state(allowlist_path(archive_dir, target_zone), target_zone)
+            changes = state.get("guilds", {}).get(guild_id, {})
+            channels = (
+                sorted(str(c) for c, enabled in changes.items() if enabled)
+                if isinstance(changes, dict)
+                else []
+            )
+            cfg = get_sync_configs(archive_dir, target_zone).get(guild_id) or {"enabled": False, "sync_time": "05:00"}
+            return {"ok": True, "channels": channels, "sync_config": cfg}
+
+        if not has_perm:
+            return {"ok": False, "error": "アーカイブ設定の変更にはサーバーの「サーバー管理（Manage Server）」権限が必要です。"}
+
+        if cmd in {"archive_register", "archive_unregister"}:
+            if not target_ch or not target_ch.isdigit():
+                return {"ok": False, "error": "有効なチャンネルIDを指定してください。"}
+            enable = cmd == "archive_register"
+            set_registrations(archive_dir, target_zone, guild_id, [target_ch], enable)
+            verb = "追加" if enable else "除外"
+            return {"ok": True, "message": f"<#{target_ch}> を保存対象チャンネルから{verb}しました。" if not enable else f"<#{target_ch}> を保存対象チャンネルに{verb}しました。"}
+
+        # archive_schedule
+        sync_time = str(parsed_args.get("time") or "05:00").strip()
+        try:
+            sync_time = validate_sync_time(sync_time)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        enabled = bool(parsed_args.get("enabled", True))
+        cfg = set_sync_config(archive_dir, target_zone, guild_id, enabled=enabled, sync_time=sync_time)
+        state_str = f"有効（毎日 {cfg['sync_time']}）" if cfg["enabled"] else "無効"
+        return {"ok": True, "sync_config": cfg, "message": f"毎朝定期同期の設定を更新しました: {state_str}"}
+
+    return {"ok": False, "error": f"未対応のコマンドです: {cmd}"}
+
+
 def _execute_guild_tool(
     name: str,
     parsed_args: dict[str, Any],
@@ -393,12 +589,24 @@ def _execute_guild_tool(
     channel_id: str | None,
     author_id: str | None,
     tz_name: str,
+    manage_guild: bool = False,
+    permissions: int | None = None,
 ) -> dict[str, Any]:
     if not request_context.is_guild_mode() or request_context.current_guild_id() != str(guild_id):
         raise lmstudio_client.LMStudioError("Guild 境界が一致しないため操作できません。")
     if name == "search_guild_archive":
         query = str(parsed_args.get("query") or "").strip()
         return _search_guild_archive(guild_id, query) if query else {"query": "", "count": 0, "matches": []}
+
+    if name == "petit_command":
+        return _execute_guild_command(
+            parsed_args,
+            guild_id=guild_id,
+            channel_id=channel_id,
+            author_id=author_id,
+            manage_guild=manage_guild,
+            permissions=permissions,
+        )
 
     if name == "create_discord_reminder":
         if not channel_id or not author_id:
@@ -463,6 +671,8 @@ def call_deepseek(
     channel_id: str | None = None,
     author_id: str | None = None,
     tz_name: str = DEFAULT_TIMEZONE,
+    manage_guild: bool = False,
+    permissions: int | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Call DeepSeek for Guild mode with 2-step tools. Never calls CLI or owner Brain."""
     if not request_context.is_guild_mode():
@@ -524,6 +734,8 @@ def call_deepseek(
                 channel_id=channel_id,
                 author_id=author_id,
                 tz_name=tz_name,
+                manage_guild=manage_guild,
+                permissions=permissions,
             )
             working_messages.append({
                 "role": "tool",
@@ -591,6 +803,8 @@ class GuildMessageRequest(BaseModel):
     display_name: str = Field(default="", max_length=120)
     message: str = Field(min_length=1, max_length=20000)
     channel_context: str = Field(default="", max_length=8000)
+    manage_guild: bool = False
+    permissions: int | None = None
 
 
 @router.post("/api/guild/setup")
@@ -877,6 +1091,8 @@ def handle_mention(body: GuildMessageRequest) -> dict:
                 channel_id=body.channel_id,
                 author_id=body.author_id,
                 tz_name=tz_name,
+                manage_guild=body.manage_guild,
+                permissions=body.permissions,
             )
         except lmstudio_client.LMStudioError as exc:
             return {

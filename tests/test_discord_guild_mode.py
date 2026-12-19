@@ -172,6 +172,7 @@ def test_guild_mention_uses_only_deepseek_without_tools_and_never_touches_app_db
         "create_discord_reminder",
         "list_discord_reminders",
         "cancel_discord_reminder",
+        "petit_command",
     ]
 
     # Owner app.db has 0 guild conversations
@@ -523,6 +524,7 @@ def test_guild_two_step_archive_search_top5_full_content_and_history_6(env, monk
         "create_discord_reminder",
         "list_discord_reminders",
         "cancel_discord_reminder",
+        "petit_command",
     ]
 
     # 2nd call has tools=None and tool result containing at most 5 full-text matches
@@ -555,3 +557,172 @@ def test_guild_mention_includes_channel_context_without_storing_it_in_db(env):
             "SELECT user_text FROM guild_conversations WHERE event_id='9101'"
         ).fetchone()
     assert row["user_text"] == "ぷて"
+
+
+def test_guild_petit_command_tool_and_permissions(env, monkeypatch, tmp_path):
+    """DeepSeek chat tool petit_command executes guild commands with Python-side permission checks."""
+    from backend import archive_api, request_context
+
+    setup_guild(env, GUILD_A)
+    monkeypatch.setattr(archive_api, "get_archive_dir", lambda: tmp_path)
+    CHANNEL_1 = "300"
+
+    # relay.payload forwards manage_guild and permissions when present
+    inc = relay.Incoming(
+        event_id="1",
+        channel_id=CHANNEL_1,
+        guild_id=GUILD_A,
+        author_id=ADMIN_USER,
+        content="hi",
+        author_is_bot=False,
+        mentions_bot=True,
+        manage_guild=True,
+        permissions=0x20,
+    )
+    pl = relay.payload(inc, "hi")
+    assert pl["manage_guild"] is True
+    assert pl["permissions"] == 0x20
+
+    with request_context.guild_mode(guild_id=GUILD_A):
+        # Non-admin member cannot mutate channel or archive settings
+        denied_ch = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "channel_add"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=False,
+            permissions=0,
+        )
+        assert denied_ch["ok"] is False and "Manage Server" in denied_ch["error"]
+
+        denied_arc = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "archive_schedule", "time": "06:00", "enabled": True},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=False,
+            permissions=0,
+        )
+        assert denied_arc["ok"] is False and "Manage Server" in denied_arc["error"]
+
+        # Member can update/read their own profile and forget themselves
+        upd = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "me_update", "display_name": "アリス", "role_note": "進行"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+        )
+        assert upd["ok"] is True and upd["profile"]["role_note"] == "進行"
+
+        got = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "me_get"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+        )
+        assert got["ok"] is True and got["profile"]["display_name"] == "アリス"
+
+        # Admin can add/list/remove no-mention channel and archive settings
+        added = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "channel_add"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=ADMIN_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=True,
+            permissions=0x20,
+        )
+        assert added["ok"] is True and CHANNEL_1 in added["no_mention_channel_ids"]
+
+        listed = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "channel_list"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+        )
+        assert listed["ok"] is True and CHANNEL_1 in listed["no_mention_channel_ids"]
+
+        removed = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "channel_remove"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=ADMIN_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=True,
+        )
+        assert removed["ok"] is True and CHANNEL_1 not in removed["no_mention_channel_ids"]
+
+        arc_reg = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "archive_register", "channel_id": CHANNEL_1},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=ADMIN_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=True,
+        )
+        assert arc_reg["ok"] is True
+
+        arc_sched = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "archive_schedule", "time": "06:30", "enabled": True},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=ADMIN_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=True,
+        )
+        assert arc_sched["ok"] is True and arc_sched["sync_config"]["sync_time"] == "06:30"
+
+        arc_list = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "archive_list"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+        )
+        assert arc_list["ok"] is True and CHANNEL_1 in arc_list["channels"]
+
+        # Unregistered channel is excluded from archive_list
+        arc_unreg = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "archive_unregister", "channel_id": CHANNEL_1},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=ADMIN_USER,
+            tz_name="Asia/Tokyo",
+            manage_guild=True,
+        )
+        assert arc_unreg["ok"] is True
+        arc_list_after = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "archive_list"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+        )
+        assert CHANNEL_1 not in arc_list_after["channels"]
+
+        forgot = guild_api._execute_guild_tool(
+            "petit_command",
+            {"command": "forget_me"},
+            guild_id=GUILD_A,
+            channel_id=CHANNEL_1,
+            author_id=MEMBER_USER,
+            tz_name="Asia/Tokyo",
+        )
+        assert forgot["ok"] is True

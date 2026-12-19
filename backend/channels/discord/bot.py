@@ -1369,6 +1369,10 @@ def build_client(core: CoreClient):
             combined = guild_set | owner_set
             no_mention = combined if combined else None
 
+        perms = getattr(message.author, "guild_permissions", None) if gid else None
+        manage_guild = bool(getattr(perms, "manage_guild", False))
+        perm_value = getattr(perms, "value", None)
+
         incoming = Incoming(
             event_id=str(message.id),
             channel_id=str(message.channel.id),
@@ -1378,6 +1382,8 @@ def build_client(core: CoreClient):
             author_is_bot=bool(message.author.bot),
             mentions_bot=client.user in message.mentions,
             display_name=getattr(message.author, "display_name", "") or "",
+            manage_guild=manage_guild,
+            permissions=perm_value if isinstance(perm_value, int) else None,
         )
         text = extract(incoming, str(client.user.id), no_mention_channel_ids=no_mention)
         if text is None:
