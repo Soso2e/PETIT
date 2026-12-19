@@ -20,7 +20,7 @@ class FocusOrbitContinuityTests(unittest.TestCase):
 
     def test_orbit_loop_is_not_restarted_for_each_render(self) -> None:
         render_start = self.script.index("const renderOrbit = () =>")
-        render_end = self.script.index("const renderOverview", render_start)
+        render_end = self.script.index("const taskMutation", render_start)
         render_body = self.script[render_start:render_end]
         self.assertNotIn("stopOrbitMotion()", render_body)
         self.assertIn("if (orbitFrame != null) return", self.script)

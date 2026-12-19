@@ -27,13 +27,6 @@
   const rootTitle = (task) => text(task?.root_title || task?.project_title || task?.title);
   const isRoot = (task) => task?.hierarchy_role === "root" || !task?.parent_task_id;
 
-  const requestJson = async (url, options = {}) => {
-    const response = await fetch(url, { cache: "no-store", ...options });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
-    return data;
-  };
-
   const requestDecorate = (reason) => {
     const scheduler = window.PetitUniverseRenderScheduler;
     if (scheduler?.initialized) {
@@ -41,22 +34,6 @@
       return;
     }
     queueMicrotask(decorateAll);
-  };
-
-  const loadCatalog = async () => {
-    try {
-      const sharedTasks = window.PetitUniverse?.tasks?.() || [];
-      if (sharedTasks.length) {
-        state.tasks = sharedTasks;
-        requestDecorate("shared-tasks");
-        return;
-      }
-      const data = await requestJson("/api/notifications/tasks?priority=all&limit=500");
-      state.tasks = data.tasks || [];
-      requestDecorate("catalog-loaded");
-    } catch (error) {
-      console.warn("PETIT task hierarchy load failed", error);
-    }
   };
 
   const findTask = ({ id = "", title = "", root = "", due = "" } = {}) => {
@@ -361,6 +338,6 @@
   document.documentElement.dataset.universeMotion = "ready";
   applyZoom(state.zoom, { persist: false });
   installZoom();
+  state.tasks = window.PetitUniverse?.tasks?.() || [];
   requestDecorate("initialize");
-  void loadCatalog();
 })();
