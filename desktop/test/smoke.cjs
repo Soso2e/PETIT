@@ -346,7 +346,10 @@ const server = http.createServer(async (request, response) => {
     const workspace = await workspaceOpened;
 
     await workspace.waitForURL(`${origin}/static/universe.html`);
-    await workspace.locator('.petit-corner-status').waitFor();
+    // Chat画面では .petit-corner-status は仕様で非表示（petit-modern.css の
+    // body.petit-chat-screen ルール）。可視を待つとクラス付与との競合で
+    // 同一コミットでも成否が揺れるため、DOMへの付着だけを待つ。
+    await workspace.locator('.petit-corner-status').waitFor({ state: 'attached' });
     assert.equal(await workspace.locator('#petit-desktop-toolbar').count(), 0);
     assert.equal(await workspace.locator('body').evaluate(el => getComputedStyle(el).paddingTop), '0px');
     assert.equal(await workspace.locator('.petit-corner-status').evaluate(el => getComputedStyle(el).marginTop), '0px');
