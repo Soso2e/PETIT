@@ -400,7 +400,7 @@ def test_research_job_runs_read_only_without_branch(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("provider", "expected_model_key", "expected_model"),
     [
-        ("antigravity_cli", "antigravity_hydrogen", "gemini-4-hydrogen-medium"),
+        ("antigravity_cli", "antigravity_helium", "gemini-helium-medium"),
         ("codex", "codex_sol", "gpt-6.2-sol"),
         ("claude_code", "claude_sonnet", "sonnet"),
     ],
@@ -449,5 +449,5 @@ def test_delegate_coding_task_uses_development_model_not_legacy_setup_model(
         jobs.cancel(job["id"])
         assert jobs.pump()
         assert jobs.get(res_job_id)["status"] == "completed", jobs.get(res_job_id)["error"]
-        assert seen == {"provider": "antigravity_cli", "model": "gemini-4-hydrogen-medium", "effort": "medium"}
+        assert seen == {"provider": "antigravity_cli", "model": "gemini-helium-medium", "effort": "medium"}
 

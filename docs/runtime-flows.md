@@ -159,14 +159,18 @@ flowchart TD
     Roots[UIの coding_roots と環境設定を結合] --> Select[対象・プロンプト・モデル・Effort]
     Chat[Chat が開発意図を判断] --> Select
     Develop[Develop の送信フォーム] --> Select
-    Select --> Quota["CLI認証と利用枠のキャッシュからモデルを確定（既存スレッドのautoは直近ジョブのモデルを優先し、利用不可時は残量優先へフォールバック）"]
+    Select --> Quota["CLI認証と利用枠のキャッシュからモデルを確定（既存スレッドのautoは直近のモデルを優先。旧HydrogenはHeliumへ読み替え、利用不可時は残量優先）"]
     Quota --> Entry{入口}
     Entry -->|Chat| Proposed[proposed を保存し返信と Develop に開始カード]
     Proposed --> AutoThread[coding_develop_threads に自動投影 / 未投影ジョブは一覧時に自動同期]
     Proposed -->|承認| Queued[queued]
     Proposed -->|取消| Cancelled[cancelled]
     Entry -->|Develop| Queued
-    Queued -->|同一リポジトリに running がないものを並列取得| Run[running]
+    Queued -->|自動リロード待ちでなく、同じリポジトリに running がないものを並列取得| Run[running]
+    Reload[backend ファイル変更による自動リロード] --> Drain[新規ジョブと新規マージの開始を止める]
+    Drain --> Idle[実行中のジョブと CI 確認後マージの終了を待つ]
+    Idle --> Reloaded[Core 交代後にキュー処理を再開]
+    Reloaded --> Queued
     Chat -.-> Compact[Front Brainは委譲スキルで目的・制約・完了条件を短く渡す]
     PC --> Model[構造化応答または動的Toolを受信]
     Model -->|復旧可能なエラー| Retry[同一モデル応答だけを再試行 / 一段につき1回・ジョブ内で2回まで]
@@ -216,7 +220,7 @@ flowchart TD
     Review -->|merge_ready かつ CI確認後マージ| Merging[merging / gh でCI確認後にPRマージ]
     Merging -->|マージ成功| Completed
     Merging -->|CI失敗またはマージ失敗| Review
-    Run -->|再起動| Interrupted[interrupted / 作業場所のHEADを記録]
+    Run -->|明示的な再起動| Interrupted[interrupted / 作業場所のHEADを記録]
     Review -.-> Notice[通知 development / 初期OFF・文面に依頼内容なし・該当スレッドへのリンク]
     FailedChecks -.-> Notice
     Error -.-> Notice

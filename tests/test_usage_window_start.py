@@ -1,21 +1,23 @@
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend import coding_api, config, usage_window_start as windows
 
 
-def test_antigravity_starts_each_idle_group_once(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("idle_group", "model"), [("gemini", "gemini-helium-low"), ("3p", "claude-sonnet-5-5-low")])
+def test_antigravity_starts_each_idle_group_once(monkeypatch, tmp_path, idle_group, model):
     future = "2099-01-01T00:00:00Z"
     groups = [
         {"buckets": [
-            {"id": "gemini-5h", "remaining_fraction": 1, "reset_time": future},
+            {"id": "gemini-5h", "remaining_fraction": 1, "reset_time": None if idle_group == "gemini" else future},
             {"id": "gemini-weekly", "remaining_fraction": 0.5},
         ]},
         {"buckets": [
-            {"id": "3p-5h", "remaining_fraction": 1},
+            {"id": "3p-5h", "remaining_fraction": 1, "reset_time": None if idle_group == "3p" else future},
             {"id": "3p-weekly", "remaining_fraction": 0.5},
         ]},
     ]
@@ -35,7 +37,7 @@ def test_antigravity_starts_each_idle_group_once(monkeypatch, tmp_path):
     requests = [call.args[0] for call in cli.call_args_list if call.args[0][1] == "-p"]
     assert len(requests) == 1
     assert requests[0][2] == "Say HI"
-    assert "claude-sonnet-5-5-low" in requests[0]
+    assert model in requests[0]
     assert '"useG1Credits":false' in requests[0][requests[0].index("--settings") + 1]
 
 
