@@ -216,7 +216,7 @@ def test_run_pc_launches_single_session_mcp_for_claude_and_antigravity(tmp_path,
 
     sessions.clear()
     res_agy = coding_agents.run_pc(
-        "antigravity_cli", {"model": "gemini-4-hydrogen-medium", "effort": "medium"}, "調査して", tmp_path,
+        "antigravity_cli", {"model": "gemini-helium-medium", "effort": "medium"}, "調査して", tmp_path,
         lambda n, a: {}, lambda: None, lambda *a: None,
         resume="22222222-2222-4222-8222-222222222222", on_session=sessions.append, job_id="j-agy",
     )
@@ -226,4 +226,5 @@ def test_run_pc_launches_single_session_mcp_for_claude_and_antigravity(tmp_path,
     assert "--agent" in agy_cmd and "petit-pc-agent" in agy_cmd
     assert "--settings" in agy_cmd
     assert "--conversation" in agy_cmd
+    assert agy_cmd[agy_cmd.index("--model") + 1] == "gemini-helium-medium"
 

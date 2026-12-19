@@ -14,14 +14,14 @@ MODELS = {
     "claude_sonnet": ("claude_code", "sonnet", "Claude Sonnet 5.5"),
     "claude_opus": ("claude_code", "opus", "Claude Opus 5.5"),
     "codex_sol": ("codex", "gpt-6.2-sol", "Codex Sol 6.2"),
-    "antigravity_hydrogen": ("antigravity_cli", "gemini-4-hydrogen", "Antigravity Hydrogen"),
+    "antigravity_helium": ("antigravity_cli", "gemini-helium", "Antigravity Helium"),
     "antigravity_neon": ("antigravity_cli", "gemini-4-neon", "Antigravity Neon"),
 }
 CODEX_SOL_MODELS = {"gpt-6.2-sol": "Codex Sol 6.2", "gpt-6.1-sol": "Codex Sol 6.1"}
 EFFORTS = ("low", "medium", "high")
 AUTO_MIN_FIVE_HOUR = 10
 ANTIGRAVITY_WEEKLY_BONUS = 20
-_AUTO_TIEBREAK_ORDER = ("antigravity_hydrogen", "codex_sol", "claude_sonnet", "antigravity_neon", "claude_opus")
+_AUTO_TIEBREAK_ORDER = ("antigravity_helium", "codex_sol", "claude_sonnet", "antigravity_neon", "claude_opus")
 # Probing three CLIs takes seconds. A recent result is served as is; an older one is still served
 # at once while a single background probe replaces it, so creating a job does not wait for the CLIs.
 FRESH_SECONDS = 60
@@ -52,7 +52,7 @@ def parse_agy(raw):
     five = windows.get(("Gemini Models", "Five Hour Limit Remaining"))
     weekly = windows.get(("Gemini Models", "Weekly Limit Remaining"))
     return {
-        "antigravity_hydrogen": (five, weekly),
+        "antigravity_helium": (five, weekly),
         "antigravity_neon": (five, weekly),
     }
 
@@ -278,6 +278,9 @@ def infer_model_key(provider, model="", *, strict=False):
             continue
         if model == base_model or model.startswith(base_model + "-"):
             return key
+    # Recognize old job records without rewriting their stored model.
+    if provider == "antigravity_cli" and (model == "gemini-4-hydrogen" or model.startswith("gemini-4-hydrogen-")):
+        return "antigravity_helium"
     if strict:
         return None
     for key, (item_provider, _, _) in MODELS.items():
@@ -299,6 +302,9 @@ def default_for_provider(provider: str, effort: str = "medium"):
 
 
 def select(key, effort, lightweight=False, *, preferred_model_key=None):
+    # Older clients can still submit the previous model key.
+    if key == "antigravity_hydrogen":
+        key = "antigravity_helium"
     if effort not in EFFORTS or key not in {"auto", *MODELS}:
         raise ValueError("開発モデル・Effortを選択してください。")
     quotas = usage()
@@ -347,7 +353,7 @@ def _choose(key, effort, lightweight, quotas, preferred_model_key=None):
 
 
 _PROVIDER_SUMMARY_ORDER = (
-    ("antigravity_cli", "Antigravity CLI", "antigravity_hydrogen"),
+    ("antigravity_cli", "Antigravity CLI", "antigravity_helium"),
     ("codex", "Codex CLI", "codex_sol"),
     ("claude_code", "Claude Code", "claude_sonnet"),
 )

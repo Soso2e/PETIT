@@ -3,13 +3,13 @@ from unittest.mock import Mock
 from backend import development_models as models
 
 
-def test_agy_windows_use_hydrogen_gemini_limits():
+def test_agy_windows_use_helium_gemini_limits():
     raw = (
         "Gemini Models\tWeekly Limit Remaining\t96%\t2026-11-14T04:22:57Z\n"
         "Gemini Models\tFive Hour Limit Remaining\t98%\t2026-11-09T12:43:45Z\n"
         "Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-11-09T09:22:46Z\n"
     )
-    assert models.parse_agy(raw) == {"antigravity_hydrogen": (98, 96), "antigravity_neon": (98, 96)}
+    assert models.parse_agy(raw) == {"antigravity_helium": (98, 96), "antigravity_neon": (98, 96)}
 
 
 def test_auto_routes_lightweight_and_ranks_available_windows(monkeypatch):
@@ -20,12 +20,12 @@ def test_auto_routes_lightweight_and_ranks_available_windows(monkeypatch):
         "claude_opus": quota(0, 100, False),
         "claude_sonnet": quota(0, 100, False),
         "codex_sol": quota(80, 54),
-        "antigravity_hydrogen": quota(81, 54),
+        "antigravity_helium": quota(81, 54),
         "antigravity_neon": quota(81, 54),
     }
     monkeypatch.setattr(models, "usage", lambda: items)
-    assert models.select("auto", "high")[:2] == ("antigravity_cli", "gemini-4-hydrogen-high")
-    assert models.select("auto", "medium", lightweight=True)[:2] == ("antigravity_cli", "gemini-4-hydrogen-medium")
+    assert models.select("auto", "high")[:2] == ("antigravity_cli", "gemini-helium-high")
+    assert models.select("auto", "medium", lightweight=True)[:2] == ("antigravity_cli", "gemini-helium-medium")
     assert models.select("antigravity_neon", "medium")[:2] == ("antigravity_cli", "gemini-4-neon-medium")
     assert models.select("codex_sol", "low")[:2] == ("codex", "gpt-6.2-sol")
 
@@ -46,9 +46,9 @@ def test_codex_reads_cli_account_and_inverts_used_percent(monkeypatch):
     assert (provider, model, meta["label"]) == ("codex", "gpt-6.1-sol", "Codex Sol 6.1")
 
 
-def test_auto_falls_back_when_hydrogen_unavailable(monkeypatch):
+def test_auto_falls_back_when_helium_unavailable(monkeypatch):
     monkeypatch.setattr(models, "usage", lambda: {
-        "antigravity_hydrogen": {"available": False, "five_hour": 0, "weekly": 0},
+        "antigravity_helium": {"available": False, "five_hour": 0, "weekly": 0},
         "antigravity_neon": {"available": False, "five_hour": 0, "weekly": 0},
         "codex_sol": {"available": True, "five_hour": 80, "weekly": 80},
         "claude_opus": {"available": False, "five_hour": 0, "weekly": 0},
@@ -160,7 +160,7 @@ def test_stale_result_never_turns_a_request_down_without_asking_the_cli(monkeypa
 
 def test_auto_prefers_claude_sonnet_over_opus_when_tied(monkeypatch):
     monkeypatch.setattr(models, "usage", lambda: {
-        "antigravity_hydrogen": {"available": False, "five_hour": 0, "weekly": 0},
+        "antigravity_helium": {"available": False, "five_hour": 0, "weekly": 0},
         "antigravity_neon": {"available": False, "five_hour": 0, "weekly": 0},
         "codex_sol": {"available": False, "five_hour": 0, "weekly": 0},
         "claude_opus": {"available": True, "five_hour": 100, "weekly": 100},
@@ -179,7 +179,7 @@ def test_provider_usage_returns_four_providers_with_deepseek_cost(monkeypatch):
     monkeypatch.setattr(models.deepseek_usage, "today_summary", lambda: {"cost_usd": 0.042, "requests": 3, "tokens": 1000, "day": "2026-11-23"})
 
     quotas = {
-        "antigravity_hydrogen": {"authenticated": True, "available": True, "five_hour": 95, "weekly": 80, "estimated": False},
+        "antigravity_helium": {"authenticated": True, "available": True, "five_hour": 95, "weekly": 80, "estimated": False},
         "antigravity_neon": {"authenticated": True, "available": True, "five_hour": 95, "weekly": 80, "estimated": False},
         "codex_sol": {"authenticated": None, "available": False, "five_hour": None, "weekly": None, "estimated": False},
         "claude_sonnet": {"authenticated": True, "available": False, "five_hour": 0, "weekly": 70, "estimated": True},
@@ -195,7 +195,7 @@ def test_provider_usage_returns_four_providers_with_deepseek_cost(monkeypatch):
 
 def test_auto_prefers_thread_preferred_model_when_available_and_falls_back_when_unavailable(monkeypatch):
     quotas = {
-        "antigravity_hydrogen": {"available": True, "five_hour": 95, "weekly": 90},
+        "antigravity_helium": {"available": True, "five_hour": 95, "weekly": 90},
         "antigravity_neon": {"available": True, "five_hour": 95, "weekly": 90},
         "codex_sol": {"available": True, "five_hour": 60, "weekly": 50},
         "claude_opus": {"available": True, "five_hour": 70, "weekly": 70},
@@ -203,18 +203,22 @@ def test_auto_prefers_thread_preferred_model_when_available_and_falls_back_when_
     }
     monkeypatch.setattr(models, "usage", lambda: quotas)
 
-    # Available preferred model wins over Antigravity Hydrogen in auto mode.
+    # Available preferred model wins over Antigravity Helium in auto mode.
     provider, model, selection = models.select("auto", "high", preferred_model_key="codex_sol")
     assert (provider, model, selection["model_key"]) == ("codex", "gpt-6.2-sol", "codex_sol")
 
+    provider, model, selection = models.select("antigravity_hydrogen", "low")
+    assert (provider, model, selection["model_key"]) == ("antigravity_cli", "gemini-helium-low", "antigravity_helium")
+
     # Unavailable preferred model falls back to normal auto selection.
     provider, model, selection = models.select("auto", "medium", preferred_model_key="claude_sonnet")
-    assert (provider, model, selection["model_key"]) == ("antigravity_cli", "gemini-4-hydrogen-medium", "antigravity_hydrogen")
+    assert (provider, model, selection["model_key"]) == ("antigravity_cli", "gemini-helium-medium", "antigravity_helium")
 
 
 def test_infer_model_key_resolves_stored_provider_and_model():
     assert models.infer_model_key("antigravity_cli", "gemini-4-neon-high") == "antigravity_neon"
-    assert models.infer_model_key("antigravity_cli", "gemini-4-hydrogen-medium") == "antigravity_hydrogen"
+    assert models.infer_model_key("antigravity_cli", "gemini-helium-medium") == "antigravity_helium"
+    assert models.infer_model_key("antigravity_cli", "gemini-4-hydrogen-high", strict=True) == "antigravity_helium"
     assert models.infer_model_key("claude_code", "opus") == "claude_opus"
     assert models.infer_model_key("claude_code", "sonnet") == "claude_sonnet"
     assert models.infer_model_key("codex", "gpt-6.1-sol") == "codex_sol"
@@ -224,7 +228,7 @@ def test_infer_model_key_resolves_stored_provider_and_model():
 def test_auto_compares_weekly_with_antigravity_bonus_and_five_hour_threshold(monkeypatch):
     # Antigravity (27 + 20 = 47) < Claude (59) < Codex (69) -> Codex wins
     quotas = {
-        "antigravity_hydrogen": {"available": True, "five_hour": 96, "weekly": 27},
+        "antigravity_helium": {"available": True, "five_hour": 96, "weekly": 27},
         "antigravity_neon": {"available": True, "five_hour": 96, "weekly": 27},
         "codex_sol": {"available": True, "five_hour": 96, "weekly": 69},
         "claude_sonnet": {"available": True, "five_hour": 100, "weekly": 59},
@@ -233,14 +237,14 @@ def test_auto_compares_weekly_with_antigravity_bonus_and_five_hour_threshold(mon
     monkeypatch.setattr(models, "usage", lambda: quotas)
     assert models.select("auto", "medium")[:2] == ("codex", "gpt-6.2-sol")
 
-    # Antigravity (50 + 20 = 70) > Codex (65) -> Antigravity Hydrogen wins due to cost-efficiency bonus
-    quotas["antigravity_hydrogen"]["weekly"] = 50
+    # Antigravity (50 + 20 = 70) > Codex (65) -> Antigravity Helium wins due to cost-efficiency bonus
+    quotas["antigravity_helium"]["weekly"] = 50
     quotas["antigravity_neon"]["weekly"] = 50
     quotas["codex_sol"]["weekly"] = 65
-    assert models.select("auto", "medium")[:2] == ("antigravity_cli", "gemini-4-hydrogen-medium")
+    assert models.select("auto", "medium")[:2] == ("antigravity_cli", "gemini-helium-medium")
 
     # Five-hour < 10% is skipped when healthy candidates exist
-    quotas["antigravity_hydrogen"] = {"available": True, "five_hour": 5, "weekly": 95}
+    quotas["antigravity_helium"] = {"available": True, "five_hour": 5, "weekly": 95}
     quotas["antigravity_neon"] = {"available": True, "five_hour": 5, "weekly": 95}
     quotas["codex_sol"] = {"available": True, "five_hour": 9, "weekly": 90}
     quotas["claude_sonnet"] = {"available": True, "five_hour": 40, "weekly": 30}
@@ -250,7 +254,7 @@ def test_auto_compares_weekly_with_antigravity_bonus_and_five_hour_threshold(mon
     # If every candidate has five_hour < 10%, fall back to the highest-scoring available model
     quotas["claude_sonnet"]["five_hour"] = 8
     quotas["claude_opus"]["five_hour"] = 8
-    assert models.select("auto", "medium")[:2] == ("antigravity_cli", "gemini-4-hydrogen-medium")
+    assert models.select("auto", "medium")[:2] == ("antigravity_cli", "gemini-helium-medium")
 
     # Thread continuation preserves preferred_model_key even when another model has higher weekly quota
     assert models.select("auto", "medium", preferred_model_key="claude_sonnet")[:2] == ("claude_code", "sonnet")

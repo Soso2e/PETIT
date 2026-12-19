@@ -88,7 +88,8 @@ def _cli_json(argv, cwd, env, *, prompt=None):
 def _antigravity_candidates(data):
     if data.get("status") != "SUCCESS" or data.get("command", {}).get("name") != "usage":
         return
-    models = {"gemini": "gemini-4-hydrogen-low", "3p": "claude-sonnet-5-5-low"}
+    _, gemini_model, _ = development_models.default_for_provider("antigravity_cli", "low")
+    models = {"gemini": gemini_model, "3p": "claude-sonnet-5-5-low"}
     for group in data["command"]["data"]["groups"]:
         buckets = {item["id"]: item for item in group["buckets"]}
         for key, model in models.items():
