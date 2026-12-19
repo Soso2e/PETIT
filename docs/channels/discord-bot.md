@@ -65,13 +65,13 @@ Guild モード（`PETIT_DISCORD_GUILD_MODE=on`）が有効なサーバーで、
 
 ```
 # チャンネルを追加（Manage Server 権限が必要）
-/petit channel action:add channel:#your-channel
+/petit channel add channel:#your-channel
 
 # 解除
-/petit channel action:remove channel:#your-channel
+/petit channel remove channel:#your-channel
 
 # 一覧確認
-/petit channel action:list
+/petit channel list
 ```
 
 追加後は **最大 5 分**でキャッシュが更新され、そのチャンネルで `@mention` なしのメッセージを Bot が処理するようになる。
@@ -87,6 +87,33 @@ PETIT_DISCORD_OWNER_NO_MENTION_CHANNELS=<チャンネルID（カンマ区切り�
 Bot 起動時に読み込まれ、そのチャンネルでは Owner の発言をすべて処理する。
 
 ---
+
+## 0.7 スラッシュコマンド一覧（早見表）
+
+すべてのコマンドは `/petit` 配下に統一されています（旧 `action:` 形式は互換のため内部パースのみ継続サポート）。
+
+| コマンド | 引数（`<必須>` / `[任意]`） | 権限 | 内容 |
+| --- | --- | --- | --- |
+| `/petit setup` | `[timezone] [daily_call_limit] [daily_token_limit]` | サーバー管理 | このサーバーで Guild モードを有効化 |
+| `/petit reset` | なし | サーバー管理 | このサーバーの設定と保存データを削除 |
+| `/petit me` | `[display_name] [role_note] [memo]` | 全員 | 自分のサーバー内プロフィールを確認・更新 |
+| `/petit forget-me` | なし | 全員 | このサーバー内の自分の記録を全消去 |
+| `/petit archive init` | `[time]`（既定 `05:00`） | サーバー管理 | 全チャンネル登録＋全期間スキャン＋毎朝同期 ON |
+| `/petit archive sync` | `[channel] [days]`（`0`=前回続き/全期間） | サーバー管理 | 過去ログを今すぐ同期 |
+| `/petit archive list` | なし | 全員 | 保存対象チャンネルと毎朝同期設定を表示 |
+| `/petit archive schedule` | `[time] [enabled]` | サーバー管理 | 毎朝同期の時刻・ON/OFF を設定 |
+| `/petit archive register` | `<channel>` | サーバー管理 | チャンネルを保存対象に追加 |
+| `/petit archive unregister` | `<channel>` | サーバー管理 | チャンネルを保存対象から除外 |
+| `/petit digest register` | `[time] [day] [channel]` | 持ち主のみ | 毎日の進捗投稿を登録 |
+| `/petit digest unregister` | `[channel]` | 持ち主のみ | 毎日の進捗投稿を解除 |
+| `/petit digest list` | なし | 持ち主のみ | 登録一覧を表示 |
+| `/petit digest preview` | `[day]` | 持ち主のみ | 進捗投稿を今すぐ自分だけに表示 |
+| `/petit admin add` | `<user>` | 初期管理者のみ | PETIT管理者に追加 |
+| `/petit admin remove` | `<user>` | 初期管理者のみ | PETIT管理者から解除 |
+| `/petit admin list` | なし | 初期管理者のみ | PETIT管理者の一覧を表示 |
+| `/petit channel add` | `<channel>` | サーバー管理 | メンションなし応答チャンネルに追加 |
+| `/petit channel remove` | `<channel>` | サーバー管理 | メンションなし応答チャンネルから解除 |
+| `/petit channel list` | なし | 全員 | メンションなし応答チャンネルの一覧を表示 |
 
 ---
 
@@ -216,7 +243,7 @@ D1〜D2 は agent-home（H1〜H3）と並行できる。D6 は H4 の後。
 3. Core を起動する環境に設定する: `PETIT_DISCORD_OWNER_ID`、`PETIT_DISCORD_OWNER_GUILD_IDS`（カンマ区切り・空なら DM のみ）、`PETIT_DISCORD_SERVICE_TOKEN`（`python -c "import secrets;print(secrets.token_urlsafe(32))"` で作った値）。
 4. 通知も DM で受けるなら、Core 側に `PETIT_DISCORD_NOTIFICATIONS=on` を設定し、Web の通知設定で受けたいカテゴリを ON にする。
 5. Bot を起動する: `pip install -r requirements-discord.txt` のあと、`DISCORD_BOT_TOKEN`・`PETIT_DISCORD_SERVICE_TOKEN`（Core と同じ値）・`PETIT_CORE_URL`（既定 `http://127.0.0.1:8000`）を設定して `python -m backend.channels.discord`。
-6. サーバーの過去ログを全チャンネル一括登録・初回スキャンし、毎朝定期同期（既定 `05:00`）を有効にするには、サーバー上で `/petit archive action:init` を実行する。
+6. サーバーの過去ログを全チャンネル一括登録・初回スキャンし、毎朝定期同期（既定 `05:00`）を有効にするには、サーバー上で `/petit archive init` を実行する。
 7. Bot に DM するか、指定サーバーで `@Bot名 今日なにある？` と送る。
 
 ## 5.2 D2 の実装（v0.46.0・#399）
@@ -246,9 +273,9 @@ D1〜D2 は agent-home（H1〜H3）と並行できる。D6 は H4 の後。
 - メンション対象 `mention_target` は既定が `user`（依頼した本人 `<@author_id>`）、全員指定時は `everyone`（`@everyone`）。Bot 側は `deliver_reminders` で `allowed_mentions` を対象のみに絞って送信する。
 - Bot が `PETIT_DISCORD_REMINDER_POLL_SECONDS`（既定 15 秒）ごとに `GET /api/channels/discord/reminders` で期限到来分を `claimed` として取得し、対象チャンネルへ投稿後 `POST /api/channels/discord/reminders/{scope}/{reminder_id}` で `sent` / `failed` を報告する。
 
-## 5.5 管理者登録と非管理者向け 2 段階アーカイブ検索（v0.70.0・#510）
+## 5.6 管理者登録と非管理者向け 2 段階アーカイブ検索（v0.70.0・#510）
 
-- **管理者登録コマンド（`/petit admin`）**: 初期管理者（`PETIT_DISCORD_OWNER_ID`）が `@メンション` でユーザーを指定し、`discord_admins` テーブルへ追加・解除・一覧表示できる（`POST /api/channels/discord/admins`）。
+- **管理者登録コマンド（`/petit admin add` / `remove` / `list`）**: 初期管理者（`PETIT_DISCORD_OWNER_ID`）が `@メンション` でユーザーを指定し、`discord_admins` テーブルへ追加・解除・一覧表示できる（`POST /api/channels/discord/admins`）。
 - **管理者の全サーバー横断＋フル機能**: 登録された管理者は、DM やどのサーバーから話しかけても `mode=owner`（`is_admin=True`）として Core の全機能（PC ディレクトリ操作・開発ジョブ・承認フロー）を利用でき、その場へそのまま返答する。また、`search_discord_archive` は `guild_id` 未指定時に `personal.sqlite` と存在する全 `guild_*.sqlite` を横断して検索する。
 - **一般メンバー（非管理者）の 2 段階 DeepSeek 検索フロー**:
   - 会話の流れとして、そのチャンネルの直近 **6 チャット前まで**（`HISTORY_LIMIT = 6`）をプロンプトに含める。
@@ -256,11 +283,11 @@ D1〜D2 は agent-home（H1〜H3）と並行できる。D6 は H4 の後。
   - サーバー側 Python（`guild_api._search_guild_archive`）が該当サーバー専用の `guild_<guild_id>.sqlite` を FTS5 + trigram（RRF スコア）で検索し、**マッチ度上位 5 件のチャット本文を省略せず全文**返す。
   - 2 回目の DeepSeek 呼び出し（`tools=None`）へ検索結果と元の質問を渡し、回答可能なら回答し、該当情報がない場合は「Discordの中に引っかかる情報がありませんでした。」等を返す。
 
-## 5.6 `/petit archive` による初期一括スキャンと毎朝定期同期（v0.70.1・#512）
+## 5.7 `/petit archive` による初期一括スキャンと毎朝定期同期（v0.70.1・#512）
 
-- **初期セットアップ（`/petit archive action:init`）**: サーバー内の読み取り可能な全テキストチャンネル・フォーラム・公開スレッド（アーカイブ済み含む）を一括で保存対象へ登録し、バックグラウンドで全期間の過去ログスキャンを実行する。同時に毎朝定期同期（既定 `05:00`）を有効化する（プライベートスレッドはプライバシー保護のため自動登録から除外）。
-- **手動同期（`/petit archive action:sync`）**: 指定チャンネルまたは登録済み全チャンネルの過去ログをバックグラウンドで同期する（`days=0` でチェックポイント以降の差分または全期間、`days>0` で直近 N 日を取得）。
-- **毎朝・起動時定期同期（`archive_sync_loop`）**: Bot 常駐プロセスが起動直後に1回、および毎朝指定時刻（`sync_time`、既定 `05:00`）に `archive_checkpoints` 以降の差分を `channel.history()` で取得し、`POST /api/channels/discord/archive/events/batch` へ一括送信する。`/petit archive action:schedule` で時刻変更や ON/OFF 切替が可能。
+- **初期セットアップ（`/petit archive init`）**: サーバー内の読み取り可能な全テキストチャンネル・フォーラム・公開スレッド（アーカイブ済み含む）を一括で保存対象へ登録し、バックグラウンドで全期間の過去ログスキャンを実行する。同時に毎朝定期同期（既定 `05:00`）を有効化する（プライベートスレッドはプライバシー保護のため自動登録から除外）。
+- **手動同期（`/petit archive sync`）**: 指定チャンネルまたは登録済み全チャンネルの過去ログをバックグラウンドで同期する（`days=0` でチェックポイント以降の差分または全期間、`days>0` で直近 N 日を取得）。
+- **毎朝・起動時定期同期（`archive_sync_loop`）**: Bot 常駐プロセスが起動直後に1回、および毎朝指定時刻（`sync_time`、既定 `05:00`）に `archive_checkpoints` 以降の差分を `channel.history()` で取得し、`POST /api/channels/discord/archive/events/batch` へ一括送信する。`/petit archive schedule` で時刻変更や ON/OFF 切替が可能。
 
 ## 6. どこで動かすか — 自宅PC＋Cloudflare（検討）
 

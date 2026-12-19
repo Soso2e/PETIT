@@ -54,7 +54,7 @@ flowchart LR
 - 出典名（`origin`）は front matter の `source:`、なければ取り込み先直下のフォルダ名（`chatgpt/` `claude/` など）、直下のファイルなら取り込み先のフォルダ名。
 - 隠しファイル・シンボリックリンク・1MB を超えるファイルは読まない。1ファイルは `PETIT_LIFELOG_MAX_FILE_CHARS`（既定 20000 文字）まで。
 - 取り込んだ内容は `storage/app.db` の `lifelog_entries` に残る（内容ハッシュが同じなら更新しない）。
-- **読めなかったファイルの警告**: `PETIT_LIFELOG_INBOX=1` のときのみ、使えなかったファイルを記録し Tool `get_activity_digest` の `inbox_warnings` に返す。`/petit digest action:preview` および定時投稿には「取り込みの注意」欄を表示しない。
+- **読めなかったファイルの警告**: `PETIT_LIFELOG_INBOX=1` のときのみ、使えなかったファイルを記録し Tool `get_activity_digest` の `inbox_warnings` に返す。`/petit digest preview` および定時投稿には「取り込みの注意」欄を表示しない。
 
   | 警告 | 原因 | 対処 |
   | --- | --- | --- |
@@ -111,12 +111,12 @@ Googleドキュメントとして保存されても PETIT は読める（Google 
 
 `/petit digest`（**持ち主だけ**。DM か `PETIT_DISCORD_OWNER_GUILD_IDS` のサーバーで実行）
 
-| action | 動作 |
+| コマンド | 動作 |
 | --- | --- |
-| `register`（既定。旧 `here`） | この場所（または `channel` で指定した場所）に登録。`time`（既定 10:00）、`day`（前日 / 当日、既定 前日） |
-| `unregister`（旧 `off`） | この場所の登録を解除する（未送信の投稿も取り消す） |
-| `list` | 登録の一覧 |
-| `preview` | 今のまとめを自分にだけ表示（投稿はしない） |
+| `/petit digest register` | この場所（または `channel` で指定した場所）に登録。`time`（既定 10:00）、`day`（前日 / 当日、既定 前日） |
+| `/petit digest unregister` | この場所（または `channel` で指定した場所）の登録を解除する（未送信の投稿も取り消す） |
+| `/petit digest list` | 登録の一覧 |
+| `/petit digest preview` | 今のまとめを自分にだけ表示（投稿はしない） |
 
 - フォーラムを指定すると、毎日「`YYYY-MM-DD の進捗`」という新しい投稿を作る。テキストチャンネルとスレッドには普通に投稿する。
 - 時刻はタイムゾーン `PETIT_LIFELOG_TIMEZONE`（既定 Asia/Tokyo）。PC が止まっていた場合、予定時刻から **6時間以内**に起動すれば遅れて投稿する。それを過ぎた日は飛ばす。登録した時点で今日の時刻を過ぎていれば、初回は翌日。
@@ -145,9 +145,9 @@ PETIT_DISCORD_OWNER_GUILD_IDS=...
 ```
 
 1. `.gdoc` がある場合は、設定画面の Google Drive（Step 4）で「Googleで接続」→「接続テスト」。Core を再起動する。
-2. Discord で `/petit digest action:preview day:前日` → まとめが自分にだけ表示される。
-3. 投稿したいフォーラムで `/petit digest action:register time:10:00`（またはテキストチャンネルで `channel:` 指定）。
-4. 翌日 10:00 に投稿されることを確認する。`/petit digest action:list` で登録を確認できる。
+2. Discord で `/petit digest preview day:前日` → まとめが自分にだけ表示される。
+3. 投稿したいフォーラムで `/petit digest register time:10:00`（またはテキストチャンネルで `channel:` 指定）。
+4. 翌日 10:00 に投稿されることを確認する。`/petit digest list` で登録を確認できる。
 5. 別アカウントで Bot にメンション・DM しても返事がないことを確認する。
 
 ## 7. 残り・次の候補

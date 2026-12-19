@@ -229,20 +229,58 @@ def coding_notice_text(item: dict) -> str:
 
 
 SLASH_SUBCOMMANDS = {"setup", "reset", "me", "forget-me", "archive", "digest", "admin", "channel"}
+SLASH_ACTION_GROUPS = {
+    "archive": {"init", "sync", "list", "schedule", "register", "unregister"},
+    "digest": {"register", "unregister", "list", "preview"},
+    "admin": {"add", "remove", "list"},
+    "channel": {"add", "remove", "list"},
+}
 
 
 def parse_slash(data: dict | None) -> tuple[str, dict] | None:
-    """Parse Discord application_command interaction data for `/petit <subcommand>`."""
+    """Parse Discord application_command interaction data for `/petit`.
+
+    Supports both:
+    - Subcommand groups: `/petit <group> <action> [options...]`
+    - Flat subcommands:  `/petit <subcommand> [options...]` (including legacy `action:` option)
+    """
     if not isinstance(data, dict) or data.get("name") != "petit":
         return None
     options = data.get("options") or []
     if not options or not isinstance(options[0], dict):
         return None
-    sub = options[0].get("name")
+    top = options[0]
+    sub = top.get("name")
     if sub not in SLASH_SUBCOMMANDS:
         return None
+
+    inner_options = top.get("options") or []
+    if (
+        sub in SLASH_ACTION_GROUPS
+        and inner_options
+        and isinstance(inner_options[0], dict)
+        and (
+            top.get("type") == 2
+            or inner_options[0].get("type") == 1
+            or "options" in inner_options[0]
+            or (
+                "value" not in inner_options[0]
+                and inner_options[0].get("name") in SLASH_ACTION_GROUPS[sub]
+            )
+        )
+    ):
+        action_opt = inner_options[0]
+        action_name = action_opt.get("name")
+        if action_name not in SLASH_ACTION_GROUPS[sub]:
+            return None
+        params: dict = {"action": str(action_name)}
+        for opt in action_opt.get("options") or []:
+            if isinstance(opt, dict) and "name" in opt and "value" in opt:
+                params[str(opt["name"])] = opt["value"]
+        return sub, params
+
     params = {}
-    for opt in options[0].get("options") or []:
+    for opt in inner_options:
         if isinstance(opt, dict) and "name" in opt and "value" in opt:
             params[str(opt["name"])] = opt["value"]
     return sub, params

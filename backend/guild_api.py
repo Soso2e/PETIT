@@ -1025,7 +1025,7 @@ def guild_channel_settings(body: GuildChannelRequest, authorization: str | None 
             if not current:
                 reply = (
                     "メンションなし返答チャンネルは設定されていません。\n"
-                    "`/petit channel action:add` で追加するとそのチャンネルではメンションなしでも応答します。"
+                    "`/petit channel add` で追加するとそのチャンネルではメンションなしでも応答します。"
                 )
             else:
                 mentions = " ".join(f"<#{c}>" for c in current)

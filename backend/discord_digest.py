@@ -269,7 +269,7 @@ def command(body: DigestCommand, authorization: str | None = Header(default=None
         with db.get_connection() as conn:
             rows = conn.execute("SELECT * FROM discord_digest_subscriptions ORDER BY id").fetchall()
         if not rows:
-            return {"reply": "進捗投稿の登録はまだありません。投稿したい場所で `/petit digest action:register` を実行してください。"}
+            return {"reply": "進捗投稿の登録はまだありません。投稿したい場所で `/petit digest register` を実行してください。"}
         lines = []
         with db.get_connection() as conn:
             for row in rows:
@@ -320,7 +320,7 @@ def command(body: DigestCommand, authorization: str | None = Header(default=None
             "day_offset=excluded.day_offset, enabled=1, created_at=excluded.created_at, updated_at=excluded.updated_at",
             (body.channel_id, body.guild_id, hour, minute, tz_name, DAY_OFFSETS[body.day], now, now))
         row = conn.execute("SELECT * FROM discord_digest_subscriptions WHERE channel_id=?", (body.channel_id,)).fetchone()
-    return {"reply": "登録しました: " + _describe(row) + "\nすぐに中身を見たいときは `/petit digest action:preview`。"}
+    return {"reply": "登録しました: " + _describe(row) + "\nすぐに中身を見たいときは `/petit digest preview`。"}
 
 
 @router.get("/api/channels/discord/digests")

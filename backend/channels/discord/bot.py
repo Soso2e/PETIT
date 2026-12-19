@@ -834,7 +834,7 @@ async def dispatch_slash_interaction(
                 return (
                     "このサーバーには保存対象として登録されたチャンネルはありません。\n"
                     f"毎朝定期同期: {sync_status}\n"
-                    "全チャンネル一括設定＋過去ログ取得は `/petit archive action:init` で実行できます。"
+                    "全チャンネル一括設定＋過去ログ取得は `/petit archive init` で実行できます。"
                 )
             mentions = " ".join(f"<#{c}>" for c in allowed)
             return f"保存対象チャンネル（{len(allowed)}件）:\n{mentions}\n毎朝定期同期: {sync_status}"
@@ -1225,69 +1225,127 @@ def build_client(core: CoreClient):
     async def _cmd_forget_me(interaction: discord.Interaction):
         pass
 
-    @petit_group.command(name="archive", description="Discord過去ログの一括取得・毎朝同期・保存対象を設定・確認します（管理者のみ）")
+    archive_group = app_commands.Group(name="archive", description="Discord過去ログの保存対象・同期管理（管理者のみ）")
+
+    @archive_group.command(name="init", description="全チャンネルを登録して全スキャン＋毎朝同期を有効化（管理者のみ）")
+    @app_commands.describe(time="毎朝同期する時刻（HH:MM、既定 05:00）")
+    async def _cmd_archive_init(interaction: discord.Interaction, time: str = "05:00"):
+        pass
+
+    @archive_group.command(name="sync", description="過去ログを今すぐ同期（管理者のみ）")
     @app_commands.describe(
-        action="init=全チャンネル登録+全スキャン+毎朝同期 / sync=過去ログ同期 / register=追加 / unregister=除外 / list=確認 / schedule=定期同期設定",
-        channel="対象チャンネル（register/unregister/sync で使用）",
-        days="sync時の取得日数（0で前回続き/全期間）",
-        time="毎朝同期する時刻（HH:MM、既定 05:00）",
-        enabled="schedule時の定期同期 ON/OFF",
+        channel="対象チャンネル（省略時は登録済み全件）",
+        days="取得日数（0で前回続き/全期間）",
     )
-    @app_commands.choices(
-        action=[
-            app_commands.Choice(name="init（全チャンネル初期セットアップ）", value="init"),
-            app_commands.Choice(name="sync（今すぐ過去ログ同期）", value="sync"),
-            app_commands.Choice(name="list（設定・対象一覧）", value="list"),
-            app_commands.Choice(name="schedule（毎朝同期の時刻・ON/OFF）", value="schedule"),
-            app_commands.Choice(name="register（チャンネル追加）", value="register"),
-            app_commands.Choice(name="unregister（チャンネル除外）", value="unregister"),
-        ]
-    )
-    async def _cmd_archive(
+    async def _cmd_archive_sync(
         interaction: discord.Interaction,
-        action: str = "list",
         channel: discord.TextChannel | discord.ForumChannel | discord.Thread | None = None,
         days: int = 0,
-        time: str = "05:00",
-        enabled: bool = True,
     ):
         pass
 
-    @petit_group.command(name="digest", description="毎日の進捗投稿を登録・停止・確認します（持ち主のみ）")
-    @app_commands.describe(action="register=登録 / unregister=解除 / list=一覧 / preview=今すぐ自分だけに表示",
-                           time="投稿する時刻（HH:MM）", day="まとめる日",
-                           channel="投稿先（省略時はこの場所。フォーラムなら毎日新しい投稿を作ります）")
-    @app_commands.choices(
-        action=[app_commands.Choice(name=n, value=n) for n in ("register", "unregister", "list", "preview")],
-        day=[app_commands.Choice(name="前日", value="yesterday"), app_commands.Choice(name="当日", value="today")])
-    async def _cmd_digest(interaction: discord.Interaction, action: str = "register", time: str = "10:00",
-                          day: str = "yesterday",
-                          channel: discord.TextChannel | discord.ForumChannel | discord.Thread | None = None):
+    @archive_group.command(name="list", description="保存対象チャンネルと毎朝同期設定を確認")
+    async def _cmd_archive_list(interaction: discord.Interaction):
         pass
 
-    @petit_group.command(name="admin", description="PETIT管理者の追加・解除・一覧確認を行います（初期管理者のみ）")
-    @app_commands.describe(action="add=管理者に追加 / remove=管理者から解除 / list=一覧表示",
-                           user="追加・解除するユーザー（メンションで選択）")
-    @app_commands.choices(
-        action=[app_commands.Choice(name=n, value=n) for n in ("add", "remove", "list")])
-    async def _cmd_admin(interaction: discord.Interaction, action: str = "list",
-                         user: discord.User | None = None):
-        pass
-
-    @petit_group.command(name="channel", description="メンションなしで応答するチャンネルを設定します（管理者のみ）")
+    @archive_group.command(name="schedule", description="毎朝同期の時刻・ON/OFFを設定（管理者のみ）")
     @app_commands.describe(
-        action="add=追加 / remove=解除 / list=一覧",
-        channel="追加・解除するチャンネル",
+        time="毎朝同期する時刻（HH:MM、既定 05:00）",
+        enabled="定期同期の ON/OFF",
     )
-    @app_commands.choices(
-        action=[app_commands.Choice(name=n, value=n) for n in ("add", "remove", "list")]
-    )
-    async def _cmd_channel(
+    async def _cmd_archive_schedule(interaction: discord.Interaction, time: str = "05:00", enabled: bool = True):
+        pass
+
+    @archive_group.command(name="register", description="チャンネルを保存対象に追加（管理者のみ）")
+    @app_commands.describe(channel="追加するチャンネル")
+    async def _cmd_archive_register(
         interaction: discord.Interaction,
-        action: str = "list",
-        channel: discord.TextChannel | discord.Thread | None = None,
+        channel: discord.TextChannel | discord.ForumChannel | discord.Thread,
     ):
         pass
+
+    @archive_group.command(name="unregister", description="チャンネルを保存対象から除外（管理者のみ）")
+    @app_commands.describe(channel="除外するチャンネル")
+    async def _cmd_archive_unregister(
+        interaction: discord.Interaction,
+        channel: discord.TextChannel | discord.ForumChannel | discord.Thread,
+    ):
+        pass
+
+    petit_group.add_command(archive_group)
+
+    digest_group = app_commands.Group(name="digest", description="毎日の進捗投稿を管理（持ち主のみ）")
+
+    @digest_group.command(name="register", description="毎日の進捗投稿を登録（持ち主のみ）")
+    @app_commands.describe(
+        time="投稿する時刻（HH:MM、既定 10:00）",
+        day="まとめる日",
+        channel="投稿先（省略時はこの場所。フォーラムなら毎日新しい投稿を作成）",
+    )
+    @app_commands.choices(day=[app_commands.Choice(name="前日", value="yesterday"), app_commands.Choice(name="当日", value="today")])
+    async def _cmd_digest_register(
+        interaction: discord.Interaction,
+        time: str = "10:00",
+        day: str = "yesterday",
+        channel: discord.TextChannel | discord.ForumChannel | discord.Thread | None = None,
+    ):
+        pass
+
+    @digest_group.command(name="unregister", description="毎日の進捗投稿を解除（持ち主のみ）")
+    @app_commands.describe(channel="解除する投稿先（省略時はこの場所）")
+    async def _cmd_digest_unregister(
+        interaction: discord.Interaction,
+        channel: discord.TextChannel | discord.ForumChannel | discord.Thread | None = None,
+    ):
+        pass
+
+    @digest_group.command(name="list", description="毎日の進捗投稿の登録一覧を確認（持ち主のみ）")
+    async def _cmd_digest_list(interaction: discord.Interaction):
+        pass
+
+    @digest_group.command(name="preview", description="進捗投稿を今すぐ自分だけに表示（持ち主のみ）")
+    @app_commands.describe(day="まとめる日")
+    @app_commands.choices(day=[app_commands.Choice(name="前日", value="yesterday"), app_commands.Choice(name="当日", value="today")])
+    async def _cmd_digest_preview(interaction: discord.Interaction, day: str = "yesterday"):
+        pass
+
+    petit_group.add_command(digest_group)
+
+    admin_group = app_commands.Group(name="admin", description="PETIT管理者を管理（初期管理者のみ）")
+
+    @admin_group.command(name="add", description="PETIT管理者に追加（初期管理者のみ）")
+    @app_commands.describe(user="追加するユーザー")
+    async def _cmd_admin_add(interaction: discord.Interaction, user: discord.User):
+        pass
+
+    @admin_group.command(name="remove", description="PETIT管理者から解除（初期管理者のみ）")
+    @app_commands.describe(user="解除するユーザー")
+    async def _cmd_admin_remove(interaction: discord.Interaction, user: discord.User):
+        pass
+
+    @admin_group.command(name="list", description="PETIT管理者の一覧を確認（初期管理者のみ）")
+    async def _cmd_admin_list(interaction: discord.Interaction):
+        pass
+
+    petit_group.add_command(admin_group)
+
+    channel_group = app_commands.Group(name="channel", description="メンションなしで応答するチャンネルを設定（管理者のみ）")
+
+    @channel_group.command(name="add", description="メンションなし応答チャンネルに追加（管理者のみ）")
+    @app_commands.describe(channel="追加するチャンネル")
+    async def _cmd_channel_add(interaction: discord.Interaction, channel: discord.TextChannel | discord.Thread):
+        pass
+
+    @channel_group.command(name="remove", description="メンションなし応答チャンネルから解除（管理者のみ）")
+    @app_commands.describe(channel="解除するチャンネル")
+    async def _cmd_channel_remove(interaction: discord.Interaction, channel: discord.TextChannel | discord.Thread):
+        pass
+
+    @channel_group.command(name="list", description="メンションなし応答チャンネルの一覧を確認")
+    async def _cmd_channel_list(interaction: discord.Interaction):
+        pass
+
+    petit_group.add_command(channel_group)
 
     client.tree.add_command(petit_group)
 
