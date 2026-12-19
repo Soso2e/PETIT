@@ -15,7 +15,7 @@ import secrets
 import sys
 import tempfile
 
-MODEL_KEYS = {"claude_code": "claude_opus", "codex": "codex_sol", "antigravity_cli": "gemini_flash"}
+MODEL_KEYS = {"claude_code": "claude_opus", "codex": "codex_sol", "antigravity_cli": "antigravity_helium"}
 
 
 def run_provider(provider, root, jobs, threads, effort):
@@ -60,7 +60,8 @@ def run_provider(provider, root, jobs, threads, effort):
         "cli_remembered_first_request": remembered,
         "tool_steps_recorded": bool(steps),
     }
-    return {"provider": provider, "ok": all(checks.values()), "checks": checks,
+    return {"provider": provider, "models": [first["model"], second["model"]],
+            "ok": all(checks.values()), "checks": checks,
             "statuses": [first["status"], second["status"]], "errors": [first["error"], second["error"]],
             "tool_steps": len(steps)}
 

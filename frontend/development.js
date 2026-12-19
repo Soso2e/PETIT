@@ -590,7 +590,9 @@
 
   function autoOptionLabel(latest = null) {
     if (currentView === "thread" && latest) {
-      const label = latest.selection?.label || latest.provider || "";
+      const wasHydrogen = latest.selection?.model_key === "antigravity_hydrogen"
+        || (latest.provider === "antigravity_cli" && /^gemini-4-hydrogen(?:-|$)/.test(latest.model || ""));
+      const label = wasHydrogen ? "Antigravity Helium" : (latest.selection?.label || latest.provider || "");
       if (label) return "自動（継続: " + label + "）";
     }
     return "自動（残量優先）";

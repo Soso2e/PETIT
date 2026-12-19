@@ -343,12 +343,12 @@ def test_thread_triage_rename_and_delete(repository, client, development_quota):
 def test_thread_continuation_inherits_latest_job_model_and_effort_and_falls_back_on_quota_exhaustion(
     repository, client, monkeypatch
 ):
-    from backend import development_models
+    from backend import coding_jobs, db, development_models
 
     admin(client)
     root = str(repository)
     quotas = {
-        "antigravity_hydrogen": {"available": True, "five_hour": 95, "weekly": 95, "label": "Antigravity Hydrogen"},
+        "antigravity_helium": {"available": True, "five_hour": 95, "weekly": 95, "label": "Antigravity Helium"},
         "antigravity_neon": {"available": True, "five_hour": 95, "weekly": 95, "label": "Antigravity Neon"},
         "codex_sol": {"available": True, "five_hour": 70, "weekly": 70, "label": "Codex Sol 6.2"},
         "claude_opus": {"available": True, "five_hour": 80, "weekly": 80, "label": "Claude Opus 5.5"},
@@ -370,7 +370,7 @@ def test_thread_continuation_inherits_latest_job_model_and_effort_and_falls_back
     assert first.json()["selection"]["model_key"] == "codex_sol"
     assert first.json()["selection"]["effort"] == "high"
 
-    # 2nd job uses model_key="auto" and omits effort -> inherits codex_sol + high even though Hydrogen is available.
+    # 2nd job uses model_key="auto" and omits effort -> inherits codex_sol + high even though Helium is available.
     second = client.post("/api/coding/jobs/start", json={
         "thread_id": "inherit-cli", "request_id": "inh-2",
         "repository": root, "goal": "続きの作業", "model_key": "auto",
@@ -400,7 +400,7 @@ def test_thread_continuation_inherits_latest_job_model_and_effort_and_falls_back
     assert fourth.json()["selection"]["model_key"] == "claude_sonnet"
     assert fourth.json()["selection"]["effort"] == "low"
 
-    # When claude_sonnet runs out of quota, auto falls back to available default (antigravity_hydrogen).
+    # When claude_sonnet runs out of quota, auto falls back to available default (antigravity_helium).
     quotas["claude_sonnet"]["available"] = False
     quotas["claude_sonnet"]["five_hour"] = 0
     fifth = client.post("/api/coding/jobs/start", json={
@@ -409,8 +409,26 @@ def test_thread_continuation_inherits_latest_job_model_and_effort_and_falls_back
     })
     assert fifth.status_code == 200, fifth.text
     assert fifth.json()["provider"] == "antigravity_cli"
-    assert fifth.json()["selection"]["model_key"] == "antigravity_hydrogen"
+    assert fifth.json()["selection"]["model_key"] == "antigravity_helium"
     assert fifth.json()["selection"]["effort"] == "low"
+
+    # Simulate a stored Hydrogen job and make Codex win for a fresh thread.
+    legacy_id = fifth.json()["id"]
+    with db.write_transaction() as connection:
+        connection.execute("UPDATE coding_jobs SET model=? WHERE id=?", ("gemini-4-hydrogen-low", legacy_id))
+        connection.execute("UPDATE coding_job_routes SET selection_json=? WHERE job_id=?",
+                           ('{"model_key":"antigravity_hydrogen","effort":"low"}', legacy_id))
+    quotas["antigravity_helium"]["weekly"] = 20
+    quotas["antigravity_neon"]["weekly"] = 20
+    continued = client.post("/api/coding/jobs/start", json={
+        "thread_id": "inherit-cli", "request_id": "inh-6",
+        "repository": root, "goal": "旧モデルの作業を継続", "model_key": "auto",
+    })
+    assert continued.status_code == 200, continued.text
+    assert continued.json()["model"] == "gemini-helium-low"
+    assert continued.json()["selection"]["model_key"] == "antigravity_helium"
+    assert coding_jobs.get(legacy_id)["model"] == "gemini-4-hydrogen-low"
+
 
 
 def test_day_stats_and_workspace_today_counts(repository, client, development_quota):
