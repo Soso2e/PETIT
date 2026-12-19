@@ -26,8 +26,9 @@ log = logging.getLogger(__name__)
 _lock = threading.RLock()
 _stop = threading.Event()
 _wakeup = threading.Event()
+_reload_pending = threading.Event()
 _worker = None
-_job_threads: dict[str, threading.Thread] = {}
+_job_threads: set[threading.Thread] = set()
 TERMINAL = {"completed", "failed", "cancelled", "interrupted", "ready_for_review", "merged_for_review", "checks_failed"}
 REVIEWABLE_STATUSES = {"ready_for_review", "merged_for_review", "checks_failed", "interrupted"}
 PR_SYNC_INTERVAL_SECONDS = 60.0
@@ -940,7 +941,7 @@ def _run_merge_worker(job_id: str) -> None:
         log.exception("Unhandled error in coding job merge worker job=%s", job_id)
     finally:
         with _lock:
-            _job_threads.pop(job_id, None)
+            _job_threads.discard(threading.current_thread())
 
 
 def start_merge_after_ci(job_id: str) -> dict:
@@ -951,23 +952,25 @@ def start_merge_after_ci(job_id: str) -> dict:
     pr = job.get("pr")
     if not pr or not job.get("merge_ready"):
         raise JobConflictError("マージ対象のオープンなPRが見つかりません。")
-    with _lock, db.write_transaction() as connection:
-        cursor = connection.execute(
-            "UPDATE coding_jobs SET status='merging', error=NULL, cancel_requested=0, updated_at=? WHERE id=? AND status='ready_for_review'",
-            (db.now_iso(), job_id),
-        )
-        if cursor.rowcount != 1:
-            raise JobConflictError("タスクの状態が変更されたためマージを開始できません。")
-    event(job_id, "merging", str(pr.get("url") or ""))
-    worker = threading.Thread(
-        target=_run_merge_worker,
-        args=(job_id,),
-        name=f"petit-coding-merge-{job_id[:8]}",
-        daemon=True,
-    )
     with _lock:
-        _job_threads[job_id] = worker
-    worker.start()
+        if _reload_pending.is_set():
+            raise JobConflictError("Coreの自動リロード待ちです。リロード後にマージを開始してください。")
+        with db.write_transaction() as connection:
+            cursor = connection.execute(
+                "UPDATE coding_jobs SET status='merging', error=NULL, cancel_requested=0, updated_at=? WHERE id=? AND status='ready_for_review'",
+                (db.now_iso(), job_id),
+            )
+            if cursor.rowcount != 1:
+                raise JobConflictError("タスクの状態が変更されたためマージを開始できません。")
+        event(job_id, "merging", str(pr.get("url") or ""))
+        worker = threading.Thread(
+            target=_run_merge_worker,
+            args=(job_id,),
+            name=f"petit-coding-merge-{job_id[:8]}",
+            daemon=True,
+        )
+        worker.start()
+        _job_threads.add(worker)
     return get(job_id)
 
 
@@ -1698,9 +1701,18 @@ def _repo_lock_key(repository):
     return os.path.normcase(os.path.normpath(raw))
 
 
+def prepare_reload() -> bool:
+    """Pause new starts and report whether running job and merge workers have drained."""
+    with _lock:
+        _reload_pending.set()
+        return not _job_threads
+
+
 def claim_next():
     job_id = None
     with _lock, db.write_transaction() as connection:
+        if _reload_pending.is_set():
+            return None
         running_rows = connection.execute(
             "SELECT repository FROM coding_jobs WHERE status='running'"
         ).fetchall()
@@ -1739,25 +1751,25 @@ def _run_job_worker(job_id: str) -> None:
         log.exception("Unhandled error in coding job worker job=%s", job_id)
     finally:
         with _lock:
-            _job_threads.pop(job_id, None)
+            _job_threads.discard(threading.current_thread())
         _wakeup.set()
 
 
 def dispatch():
     started = 0
     while not _stop.is_set():
-        job_id = claim_next()
-        if not job_id:
-            break
-        worker = threading.Thread(
-            target=_run_job_worker,
-            args=(job_id,),
-            name=f"petit-coding-job-{job_id[:8]}",
-            daemon=True,
-        )
         with _lock:
-            _job_threads[job_id] = worker
-        worker.start()
+            job_id = claim_next()
+            if not job_id:
+                break
+            worker = threading.Thread(
+                target=_run_job_worker,
+                args=(job_id,),
+                name=f"petit-coding-job-{job_id[:8]}",
+                daemon=True,
+            )
+            worker.start()
+            _job_threads.add(worker)
         started += 1
     return started
 
@@ -1807,6 +1819,6 @@ def stop():
     _wakeup.set()
     if _worker:_worker.join(timeout=15)
     with _lock:
-        threads = list(_job_threads.values())
+        threads = list(_job_threads)
     for thread in threads:
         thread.join(timeout=15)
