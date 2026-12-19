@@ -35,6 +35,8 @@ class DiscordEvent(BaseModel):
     display_name: str = Field(default="", max_length=120)
     message: str = Field(min_length=1, max_length=20000)
     channel_context: str = Field(default="", max_length=8000)
+    manage_guild: bool = False
+    permissions: int | None = None
 
 
 def owner_id() -> str:
@@ -149,6 +151,8 @@ def receive(event: DiscordEvent, authorization: str | None = Header(default=None
                         display_name=event.display_name,
                         message=event.message,
                         channel_context=event.channel_context,
+                        manage_guild=event.manage_guild,
+                        permissions=event.permissions,
                     )
                 )
         return {"mode": "guest", "status": "completed", "reply": GUEST_GUIDE, "approvals": []}
