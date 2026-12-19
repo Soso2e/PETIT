@@ -452,3 +452,69 @@ def test_run_prunes_messages_before_sending_to_cli(monkeypatch):
     assert reply == "完了"
     # Step 4 has 3 prior tool calls; call_1 was pruned so payload stays well below 3 * 5000.
     assert seen_lengths[-1] < 13000
+
+
+def test_codex_git_ignores_compaction_and_other_turn_completions(monkeypatch, tmp_path):
+    monkeypatch.delenv("PETIT_CODEX_HOME", raising=False)
+    class DevelopmentRPC(FakeRPC):
+        def __init__(self, *, workspace, development):
+            super().__init__(workspace=workspace)
+
+    FakeRPC.clients = []
+    FakeRPC.scripts = [[
+        {"method": "item/started", "params": {"turnId": "synthetic-cli-turn", "item": {"id": "c1", "type": "contextCompaction"}}},
+        {"method": "thread/compacted", "params": {"threadId": "synthetic-cli-thread", "turnId": "compaction-turn"}},
+        {"method": "turn/completed", "params": {"turn": {"id": "compaction-turn", "status": "completed"}}},
+        {"method": "item/agentMessage/delta", "params": {"turnId": "compaction-turn", "delta": "無視されるテキスト"}},
+        {"method": "item/agentMessage/delta", "params": {"turnId": "synthetic-cli-turn", "delta": "圧縮後も完了"}},
+        {"method": "turn/completed", "params": {"turn": {"id": "synthetic-cli-turn", "status": "completed"}}},
+    ]]
+    monkeypatch.setattr(codex_brain, "RPC", DevelopmentRPC)
+    events = []
+    result = coding_agents.run_git(
+        "codex", {"model": "gpt-6.2-sol"}, "目的", tmp_path, lambda: None,
+        lambda kind, detail="": events.append((kind, detail)),
+    )
+    assert result == "圧縮後も完了"
+    assert ("cli_tool", "コンテキストを圧縮中...") in events
+
+
+def test_claude_git_handles_compact_boundary_without_stopping(monkeypatch, tmp_path):
+    monkeypatch.setattr(coding_agents.claude_code_brain, "executable", lambda: "claude")
+
+    def invoke(command, workspace, prompt, check, *, timeout, raw_stdin, env, label, on_line):
+        on_line(json.dumps({"type": "system", "subtype": "init", "session_id": "s-compact"}))
+        on_line(json.dumps({"type": "system", "subtype": "status", "status": "compacting", "session_id": "s-compact"}))
+        on_line(json.dumps({"type": "system", "subtype": "compact_boundary", "session_id": "s-compact"}))
+        on_line(json.dumps({"type": "result", "subtype": "success", "result": "圧縮後に完了", "session_id": "s-compact"}))
+        return 0, "", ""
+
+    monkeypatch.setattr(coding_agents.antigravity_cli_brain, "invoke", invoke)
+    events = []
+    result = coding_agents.run_git(
+        "claude_code", {}, "開発", tmp_path, lambda: None,
+        lambda kind, detail="": events.append((kind, detail)),
+    )
+    assert result == "圧縮後に完了"
+    assert ("cli_tool", "コンテキストを圧縮中...") in events
+
+
+def test_antigravity_git_handles_compaction_event_without_stopping(monkeypatch, tmp_path):
+    conversation = "83d75605-0804-4d10-8787-fef77fe44190"
+    monkeypatch.setattr(coding_agents.antigravity_cli, "executable", lambda: "agy")
+
+    def invoke(command, workspace, prompt, check, *, timeout, on_line):
+        on_line(json.dumps({"event": "init", "conversation_id": conversation, "init": {}}))
+        on_line(json.dumps({"event": "compaction", "compaction": {"conversation_id": conversation}}))
+        on_line(json.dumps({"event": "result", "result": {
+            "conversation_id": conversation, "status": "SUCCESS", "response": "圧縮後に完了"}}))
+        return 0, "", ""
+
+    monkeypatch.setattr(coding_agents.antigravity_cli_brain, "invoke", invoke)
+    events = []
+    result = coding_agents.run_git(
+        "antigravity_cli", {}, "開発", tmp_path, lambda: None,
+        lambda kind, detail="": events.append((kind, detail)),
+    )
+    assert result == "圧縮後に完了"
+    assert ("cli_tool", "コンテキストを圧縮中...") in events

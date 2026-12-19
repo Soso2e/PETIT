@@ -308,3 +308,14 @@ def test_codex_environment_preserves_windows_runtime_vars_and_excludes_secrets(m
     assert env["PYTHONUTF8"] == "1"
     for key, value in expected.items():
         assert env[key] == value
+
+
+def test_codex_chat_ignores_other_turn_completion_during_compaction(runtime):
+    runtime.scripts = [[
+        {"method": "turn/completed", "params": {"turn": {"id": "compaction-turn", "status": "completed"}}},
+        {"method": "item/agentMessage/delta", "params": {"turnId": "synthetic-cli-turn", "delta": "圧縮後の正常応答"}},
+        {"method": "turn/completed", "params": {"turn": {"id": "synthetic-cli-turn", "status": "completed"}}},
+    ]]
+    result = conversations.submit("cli-thread-compact", "cli-compact-req", "圧縮テスト", is_admin=True)
+    assert result["status"] == "completed"
+    assert result["reply"] == "圧縮後の正常応答"

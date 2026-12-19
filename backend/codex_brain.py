@@ -330,8 +330,9 @@ def run(request_id, target, *, messages=None, used_tools=None):
         with db.get_connection() as c:
             store.event(c, row["thread_id"], request_id, "external_session", {"provider":"codex", "resumed":bool(saved),
                 "session_id":thread, "instruction_sources_verified":sources is not None})
-        client.request("turn/start", {"threadId": thread, "input": [{"type": "text", "text": prompt}],
+        started_turn = client.request("turn/start", {"threadId": thread, "input": [{"type": "text", "text": prompt}],
                                       "permissions": PERMISSIONS})
+        turn_id = (started_turn.get("turn") or {}).get("id") if isinstance(started_turn, dict) and isinstance(started_turn.get("turn"), dict) else None
         deadline = started + 180
         while time.monotonic() < deadline:
             if store.load_turn(request_id)["cancel_requested"]:
@@ -374,15 +375,21 @@ def run(request_id, target, *, messages=None, used_tools=None):
                 # No built-in command/file/network approval is delegated to the model.
                 client.send({"id": item["id"], "error": {"code": -32601, "message": "PETIT tools only"}})
             elif method == "item/agentMessage/delta":
+                if turn_id and params.get("turnId") and params.get("turnId") != turn_id:
+                    continue
                 if first_response is None:
                     first_response = time.monotonic() - started
                 reply += params.get("delta", "")
             elif method == "item/completed":
+                if turn_id and params.get("turnId") and params.get("turnId") != turn_id:
+                    continue
                 entry = params.get("item", {})
                 if entry.get("type") == "agentMessage" and entry.get("text"):
                     final_reply = entry["text"]
             elif method == "turn/completed":
                 turn = params.get("turn", {})
+                if turn_id and turn.get("id") and turn.get("id") != turn_id:
+                    continue
                 if turn.get("status") != "completed" or not (final_reply or reply).strip():
                     raise lmstudio_client.LMStudioError("CodexのTurnが完了しませんでした。認証・使用量・接続を確認してください。")
                 brain.check_provider(store.thread(row["thread_id"]))
