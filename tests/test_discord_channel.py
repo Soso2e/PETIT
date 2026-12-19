@@ -390,6 +390,42 @@ def test_slash_admin_dispatch():
     assert sent == [{"action": "add", "actor_id": OWNER, "target_user_id": "555"}]
 
 
+def test_parse_slash_subcommand_groups():
+    from backend.channels.discord import relay
+
+    # Subcommand group format: /petit <group> <subcommand> [options...]
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "archive", "type": 2, "options": [{"name": "sync", "type": 1, "options": [{"name": "days", "value": 7}]}]}],
+    }) == ("archive", {"action": "sync", "days": 7})
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "archive", "type": 2, "options": [{"name": "list", "type": 1}]}],
+    }) == ("archive", {"action": "list"})
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "digest", "type": 2, "options": [{"name": "preview", "type": 1, "options": [{"name": "day", "value": "today"}]}]}],
+    }) == ("digest", {"action": "preview", "day": "today"})
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "admin", "type": 2, "options": [{"name": "add", "type": 1, "options": [{"name": "user", "value": "555"}]}]}],
+    }) == ("admin", {"action": "add", "user": "555"})
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "channel", "type": 2, "options": [{"name": "remove", "type": 1, "options": [{"name": "channel", "value": "777"}]}]}],
+    }) == ("channel", {"action": "remove", "channel": "777"})
+    # Unknown action in group is rejected
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "channel", "type": 2, "options": [{"name": "unknown", "type": 1}]}],
+    }) is None
+    # Flat subcommands still work
+    assert relay.parse_slash({
+        "name": "petit",
+        "options": [{"name": "forget-me"}],
+    }) == ("forget-me", {})
+
+
 def test_archive_init_sync_and_schedule_dispatch():
     from types import SimpleNamespace
     from backend.channels.discord.bot import dispatch_slash_interaction

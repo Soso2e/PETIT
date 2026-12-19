@@ -305,9 +305,15 @@ def test_guild_setup_is_closed_while_owner_only(api):
 def test_bot_command_tree_builds_with_digest():
     pytest.importorskip("discord")
     client = bot.build_client(bot.CoreClient("http://127.0.0.1:1", "x" * 40))
-    digest = client.tree.get_command("petit").get_command("digest")
-    channel = [o for o in digest.to_dict(client.tree)["options"] if o["name"] == "channel"][0]
+    petit = client.tree.get_command("petit")
+    digest = petit.get_command("digest")
+    register = digest.get_command("register")
+    channel = [o for o in register.to_dict(client.tree)["options"] if o["name"] == "channel"][0]
     assert 15 in channel["channel_types"]  # forum channels can be chosen
+    assert {c.name for c in digest.commands} == {"register", "unregister", "list", "preview"}
+    assert {c.name for c in petit.get_command("archive").commands} == {"init", "sync", "list", "schedule", "register", "unregister"}
+    assert {c.name for c in petit.get_command("admin").commands} == {"add", "remove", "list"}
+    assert {c.name for c in petit.get_command("channel").commands} == {"add", "remove", "list"}
 
 
 # ---------------------------------------------------------------- inbox warnings
