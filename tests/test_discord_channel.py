@@ -744,3 +744,139 @@ def test_core_client_surfaces_http_status_and_timeout_errors():
     down = httpx.MockTransport(lambda req: (_ for _ in ()).throw(httpx.ConnectError("down")))
     res_down = asyncio.run(run(down))
     assert res_down["reply"] == bot.UNAVAILABLE
+
+
+def test_parse_slash_help_and_format_help_filtering():
+    from backend.channels.discord import relay
+
+    assert relay.parse_slash({"name": "petit", "options": [{"name": "help"}]}) == ("help", {})
+
+    # General member in a guild sees only general commands
+    member_text = relay.format_help(in_guild=True, manage_guild=False, can_digest=False, can_admin=False)
+    assert "/petit help" in member_text
+    assert "/petit me" in member_text
+    assert "/petit archive list" in member_text
+    assert "/petit setup" not in member_text
+    assert "/petit archive init" not in member_text
+    assert "/petit digest register" not in member_text
+    assert "/petit admin add" not in member_text
+
+    # Guild manager sees general + server management, not digest/admin
+    mgr_text = relay.format_help(in_guild=True, manage_guild=True, can_digest=False, can_admin=False)
+    assert "/petit setup" in mgr_text
+    assert "/petit channel add" in mgr_text
+    assert "/petit digest register" not in mgr_text
+    assert "/petit admin add" not in mgr_text
+
+    # DM for general member omits guild-only commands
+    dm_text = relay.format_help(in_guild=False, manage_guild=False, can_digest=False, can_admin=False)
+    assert "/petit help" in dm_text
+    assert "/petit me" not in dm_text
+    assert "サーバー内" in dm_text
+
+    # Registered admin gets digest, not initial-owner admin commands
+    admin_text = relay.format_help(in_guild=True, manage_guild=False, can_digest=True, can_admin=False)
+    assert "/petit digest register" in admin_text
+    assert "/petit admin add" not in admin_text
+
+    # Initial owner gets digest + admin (+ server management when manage_guild)
+    owner_text = relay.format_help(in_guild=True, manage_guild=True, can_digest=True, can_admin=True)
+    assert "/petit setup" in owner_text
+    assert "/petit digest preview" in owner_text
+    assert "/petit admin list" in owner_text
+
+
+def test_discord_help_endpoint_and_dispatch(client, monkeypatch):
+    monkeypatch.setenv("PETIT_DISCORD_SERVICE_TOKEN", TOKEN)
+    monkeypatch.setenv("PETIT_DISCORD_OWNER_ID", OWNER)
+    monkeypatch.setenv("PETIT_DISCORD_OWNER_GUILD_IDS", "111")
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    # Regular member in guild
+    r_member = client.post(
+        "/api/channels/discord/help",
+        json={"author_id": "200", "guild_id": "111", "manage_guild": False},
+        headers=headers,
+    )
+    assert r_member.status_code == 200
+    assert "/petit me" in r_member.json()["reply"]
+    assert "/petit setup" not in r_member.json()["reply"]
+    assert "/petit digest register" not in r_member.json()["reply"]
+    assert "/petit admin add" not in r_member.json()["reply"]
+
+    # Guild manager via permission bit 0x20
+    r_mgr = client.post(
+        "/api/channels/discord/help",
+        json={"author_id": "201", "guild_id": "111", "manage_guild": False, "permissions": 0x20},
+        headers=headers,
+    )
+    assert r_mgr.status_code == 200
+    assert "/petit setup" in r_mgr.json()["reply"]
+    assert "/petit archive register" in r_mgr.json()["reply"]
+    assert "/petit digest register" not in r_mgr.json()["reply"]
+    assert "/petit admin add" not in r_mgr.json()["reply"]
+
+    # Registered PETIT admin sees digest but not admin management
+    from backend import db
+
+    db.add_discord_admin("300", added_by=OWNER)
+    r_admin = client.post(
+        "/api/channels/discord/help",
+        json={"author_id": "300", "guild_id": "999", "manage_guild": False},
+        headers=headers,
+    )
+    assert r_admin.status_code == 200
+    assert "/petit digest list" in r_admin.json()["reply"]
+    assert "/petit admin add" not in r_admin.json()["reply"]
+
+    # Initial owner in designated guild sees digest + admin
+    r_owner = client.post(
+        "/api/channels/discord/help",
+        json={"author_id": OWNER, "guild_id": "111", "manage_guild": False},
+        headers=headers,
+    )
+    assert r_owner.status_code == 200
+    assert "/petit digest preview" in r_owner.json()["reply"]
+    assert "/petit admin add" in r_owner.json()["reply"]
+
+    # Dispatch calls Core and falls back cleanly when Core returns empty
+    called = []
+
+    class FakeCore:
+        async def help_command(self, body):
+            called.append(body)
+            return {"reply": "from-core"}
+
+    reply = asyncio.run(
+        bot.dispatch_slash_interaction(
+            FakeCore(),
+            interaction_id="1",
+            guild_id="111",
+            author_id="200",
+            display_name="user",
+            manage_guild=False,
+            permissions=None,
+            data={"name": "petit", "options": [{"name": "help"}]},
+        )
+    )
+    assert reply == "from-core"
+    assert called == [{"author_id": "200", "guild_id": "111", "manage_guild": False, "permissions": None}]
+
+    class OfflineCore:
+        async def help_command(self, body):
+            return {}
+
+    fallback = asyncio.run(
+        bot.dispatch_slash_interaction(
+            OfflineCore(),
+            interaction_id="2",
+            guild_id="111",
+            author_id="200",
+            display_name="user",
+            manage_guild=True,
+            permissions=None,
+            data={"name": "petit", "options": [{"name": "help"}]},
+        )
+    )
+    assert "/petit setup" in fallback
+    assert "/petit admin add" not in fallback
