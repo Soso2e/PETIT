@@ -304,3 +304,20 @@ def test_protocol_allows_tool_error_step_and_completes_result():
     assert active == {"kind": "step", "state": "ACTIVE", "index": 2, "tool": "read_file"}
     assert errored == {"kind": "step", "state": "ERROR", "index": 2, "tool": "read_file"}
     assert parser.finish()["status"] == "SUCCESS"
+
+
+def test_protocol_allows_compaction_and_status_events_after_init():
+    parser = cli.Protocol()
+    parser.feed(lines()[0])
+    compaction = parser.feed(json.dumps({
+        "event": "compaction",
+        "compaction": {"conversation_id": CID, "reason": "auto"},
+    }))
+    status = parser.feed(json.dumps({
+        "event": "system",
+        "system": {"subtype": "compact_boundary"},
+    }))
+    parser.feed(lines()[-1])
+    assert compaction == {"kind": "compaction", "event": "compaction"}
+    assert status == {"kind": "status", "event": "system"}
+    assert parser.finish()["status"] == "SUCCESS"

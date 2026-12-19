@@ -16,8 +16,9 @@ from uuid import UUID
 POLICY_REASON = "explicit_connection_required"
 POLICY_MESSAGE = "Antigravity CLIは初期設定で明示的に接続してください。環境変数や旧Provider設定からは有効化しません。"
 POLICY_NOTICE = "個人契約CLIの第三者アプリ内利用は公式FAQで非サポートです。利用者の選択はGoogleの許諾取得を意味しません。"
-MAX_BYTES = 2_000_000
-MAX_EVENTS = 2000
+MAX_BYTES = 16_000_000
+MAX_EVENTS = 20_000
+AUXILIARY_EVENTS = {"compaction", "context_compaction", "compact_boundary", "system", "status"}
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
 
 
@@ -145,6 +146,12 @@ class Protocol:
                 # This is an observation, never authorization or a PETIT Tool call.
                 update["tool"] = name
             return update
+        if kind in AUXILIARY_EVENTS:
+            if not self.initialized or not isinstance(payload, dict):
+                raise ValueError("unsupported_cli_event")
+            if payload.get("conversation_id"):
+                self.bind(payload.get("conversation_id"))
+            return {"kind": "compaction" if "compact" in kind else "status", "event": kind}
         if kind != "result" or not isinstance(payload, dict):
             raise ValueError("unsupported_cli_event")
         terminal = payload.get("status")

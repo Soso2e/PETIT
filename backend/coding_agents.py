@@ -207,6 +207,8 @@ def _run_claude_stream(
             on_session(identifier)
         if kind == "system" and event.get("subtype") == "init":
             progress("cli_initialized")
+        elif kind == "system" and (event.get("subtype") == "compact_boundary" or event.get("status") == "compacting"):
+            _trace(progress, "コンテキストを圧縮中...")
         elif kind in {"assistant", "user", "stream_event"} and not responding:
             responding = True
             progress("cli_responding")
@@ -314,6 +316,8 @@ def _run_antigravity_stream(
         if next_phase and next_phase != phase:
             phase = next_phase
             progress(phase)
+        if event["kind"] == "compaction":
+            _trace(progress, "コンテキストを圧縮中...")
         if event["kind"] == "step":
             if event.get("thought_delta"):
                 coding_stream.append_thought_current(event["thought_delta"])
@@ -713,7 +717,8 @@ def _run_codex(client, target, goal, invoke, check, progress, catalog, instructi
         turn["permissions"] = codex_brain.PERMISSIONS
     if target.get("effort"):
         turn["effort"] = target["effort"]
-    client.request("turn/start", turn)
+    started_turn = client.request("turn/start", turn)
+    turn_id = (started_turn.get("turn") or {}).get("id") if isinstance(started_turn, dict) and isinstance(started_turn.get("turn"), dict) else None
     deadline = time.monotonic() + config.CODING_JOB_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         check()
@@ -747,15 +752,25 @@ def _run_codex(client, target, goal, invoke, check, progress, catalog, instructi
             paths = [change.get("path") for change in changes if isinstance(change, dict) and change.get("path")]
             _trace(progress, _describe_cli_tool(
                 started["type"], {"command": started.get("command"), "path": ", ".join(map(str, paths[:4]))}))
+        elif method == "thread/compacted" or (method == "item/started" and params.get("item", {}).get("type") == "contextCompaction"):
+            if development:
+                _trace(progress, "コンテキストを圧縮中...")
         elif method == "item/agentMessage/delta":
+            if turn_id and params.get("turnId") and params.get("turnId") != turn_id:
+                continue
             delta = params.get("delta", "")
             reply += delta
             if development and delta:
                 coding_stream.append_delta_current(delta)
         elif method == "item/completed" and params.get("item", {}).get("type") == "agentMessage":
+            if turn_id and params.get("turnId") and params.get("turnId") != turn_id:
+                continue
             if params["item"].get("phase") in (None, "final_answer"):final = params["item"].get("text", "")
         elif method == "turn/completed":
-            if params.get("turn", {}).get("status") != "completed" or not (final or reply).strip():
+            turn_obj = params.get("turn") or {}
+            if turn_id and turn_obj.get("id") and turn_obj.get("id") != turn_id:
+                continue
+            if turn_obj.get("status") != "completed" or not (final or reply).strip():
                 raise ValueError("codex_turn_failed")
             if development:
                 progress("model_response")
