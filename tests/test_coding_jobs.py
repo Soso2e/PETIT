@@ -1028,6 +1028,7 @@ def test_external_agent_job_uses_native_push_pr_note(repository, development_quo
 
 
 def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, development_quota, tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "_stop", threading.Event())
     repo = tmp_path / "repo"
     repo.mkdir()
     settings.update({"coding_roots": [str(repo)]})
@@ -1123,6 +1124,7 @@ def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, developm
 
 
 def test_ci_merge_restores_review_on_ci_failure_and_rejects_without_pr(isolated, development_quota, tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "_stop", threading.Event())
     repo = tmp_path / "repo"
     repo.mkdir()
     settings.update({"coding_roots": [str(repo)]})
