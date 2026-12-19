@@ -187,9 +187,33 @@
     closeProgress(element);
     element.dataset.progressStream = "true";
     const stream = new EventSource("/api/coding/jobs/" + encodeURIComponent(job.id) + "/stream");
-    progressStreams.set(element, { stream, finish: () => streamCtrl?.finish() });
+    let pendingDraft = null;
+    let draftTimer = null;
+    const flushDraft = () => {
+      if (draftTimer !== null) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+      }
+      if (!pendingDraft) return;
+      const next = pendingDraft;
+      pendingDraft = null;
+      update(next);
+    };
+    const scheduleDraft = (value) => {
+      pendingDraft = value;
+      if (draftTimer !== null) return;
+      draftTimer = setTimeout(flushDraft, 120);
+    };
+    progressStreams.set(element, {
+      stream,
+      finish: () => {
+        flushDraft();
+        streamCtrl?.finish();
+      },
+    });
     const finishIfDone = (status) => {
       if (!active.has(status)) {
+        flushDraft();
         if (replyBox) replyBox.classList.remove("is-streaming-status");
         closeProgress(element);
         notifyIsland();
@@ -210,8 +234,13 @@
     });
     stream.addEventListener("draft", (event) => {
       const value = parseEvent(event);
-      if (value) update(value);
-      if (value) finishIfDone(value.status);
+      if (!value) return;
+      if (!active.has(value.status)) {
+        pendingDraft = value;
+        finishIfDone(value.status);
+        return;
+      }
+      scheduleDraft(value);
     });
   }
 
@@ -755,7 +784,9 @@
     waiting_approval: 0, running: 1, queued: 2, proposed: 3, ready_for_review: 4, merged_for_review: 5, checks_failed: 6,
   };
   const VISIBLE_THREAD_LIMIT = 5;
+  const INITIAL_VISIBLE_JOBS = 8;
   const expandedThreadGroups = new Set();
+  const expandedHistoryThreads = new Set();
   const isActiveThread = (item) => active.has(item?.latest_job?.status);
 
   function partitionVisibleThreads(threads, { limit = VISIBLE_THREAD_LIMIT, hoistActive = true } = {}) {
@@ -782,8 +813,29 @@
     return { visible, overflow };
   }
 
+  function threadListSignature(threads, groupKey, options) {
+    return JSON.stringify([
+      groupKey,
+      Boolean(options.showRepository),
+      options.hoistActive !== false,
+      groupKey ? expandedThreadGroups.has(groupKey) : false,
+      (threads || []).map((item) => [
+        item.thread_id, item.title || "", item.repository || "", item.triage_status || "",
+        item.updated_at || "", item.job_count || 0,
+        item.latest_job?.id || "", item.latest_job?.status || "",
+        item.latest_job?.updated_at || "", item.latest_job?.review_category || "",
+        Boolean(item.latest_job?.review_stale), item.latest_job?.pr?.state || "",
+        item.latest_job?.pre_review_action || "",
+      ]),
+    ]);
+  }
+
   function renderCollapsibleThreadList(threads, target, options = {}) {
     if (!target || !target.isConnected) return;
+    const groupKey = options.groupKey || target.id || "";
+    const sig = threadListSignature(threads, groupKey, options);
+    if (target.dataset.listSig === sig) return;
+    target.dataset.listSig = sig;
     target.replaceChildren();
     const { visible, overflow } = partitionVisibleThreads(threads, {
       limit: VISIBLE_THREAD_LIMIT,
@@ -792,7 +844,6 @@
     for (const item of visible) threadCard(target, item, options);
     if (!overflow.length) return;
 
-    const groupKey = options.groupKey || target.id || "";
     const details = append(target, "details", "");
     details.className = "development-threads-more";
     if (groupKey && expandedThreadGroups.has(groupKey)) details.open = true;
@@ -801,21 +852,27 @@
     const label = append(summary, "span", "");
     const countBadge = append(summary, "span", overflow.length + "件");
     countBadge.className = "development-threads-more-count";
+    const list = append(details, "div", "");
+    list.className = "development-thread-list development-threads-more-list";
+    let populated = false;
+    const populateOverflow = () => {
+      if (populated) return;
+      populated = true;
+      for (const item of overflow) threadCard(list, item, options);
+    };
     const syncSummary = () => {
       label.textContent = details.open ? "過去のスレッドを折りたたむ" : "過去のスレッドを表示";
     };
     syncSummary();
+    if (details.open) populateOverflow();
     details.addEventListener("toggle", () => {
       if (groupKey) {
         if (details.open) expandedThreadGroups.add(groupKey);
         else expandedThreadGroups.delete(groupKey);
       }
+      if (details.open) populateOverflow();
       syncSummary();
     });
-
-    const list = append(details, "div", "");
-    list.className = "development-thread-list development-threads-more-list";
-    for (const item of overflow) threadCard(list, item, options);
   }
 
   function repoLabel(repository) {
@@ -1228,10 +1285,23 @@
     return 4;
   }
 
+  function repositoriesSignature(items) {
+    return JSON.stringify((items || []).map((root) => [
+      root.path || "", root.name || "", root.mode || "", root.branch || "",
+      root.changed, root.thread_count || 0, root.today_job_count || 0,
+      root.error || "", (root.extra_folders || []).length,
+      root.latest_job?.id || "", root.latest_job?.status || "",
+      root.latest_job?.updated_at || "", root.latest_job?.pr?.state || "",
+    ]));
+  }
+
   function renderRepositories() {
     const list = $("development-repositories");
-    list.replaceChildren();
     $("development-repository-count").textContent = repositories.length + "件";
+    const sig = repositoriesSignature(repositories);
+    if (list.dataset.repoSig === sig) return;
+    list.dataset.repoSig = sig;
+    list.replaceChildren();
     if (!repositories.length) {
       empty(list, "登録済みフォルダはありません。下の「管理・旧ジョブ履歴・診断」から追加できます。");
       return;
@@ -1539,7 +1609,7 @@
         await refreshThread();
       }, onError);
       if (!job.merge_ready) done.className = "development-primary";
-      if (job.workspace) mountChanges(panel, job, onError, true);
+      if (job.workspace) mountChanges(panel, job, onError, latest);
       panel.append(notice);
     }
     if (latest && resumeGoals[job.status] && currentThread) {
@@ -1572,7 +1642,16 @@
     }
     append(detail, "summary", job.status === "waiting_approval" ? "PC操作の承認が必要です" : "詳細・進捗");
     const area = append(detail, "div", "");
-    card(area, job, () => openThread(currentThread.thread_id), false, review);
+    let cardMounted = false;
+    const mountCard = () => {
+      if (cardMounted) return;
+      cardMounted = true;
+      card(area, job, () => openThread(currentThread.thread_id), false, review);
+    };
+    if (detail.open) mountCard();
+    detail.addEventListener("toggle", () => {
+      if (detail.open) mountCard();
+    });
     return entry;
   }
 
@@ -1583,17 +1662,36 @@
       empty(list, "まだ開発依頼がありません。");
       return;
     }
-    const existingById = new Map(
-      Array.from(list.children)
-        .filter((el) => el.dataset?.jobId)
-        .map((el) => [el.dataset.jobId, el])
-    );
+    const threadId = currentThread?.thread_id || "";
+    const showAll = !threadId || expandedHistoryThreads.has(threadId) || items.length <= INITIAL_VISIBLE_JOBS;
+    const hiddenCount = showAll ? 0 : items.length - INITIAL_VISIBLE_JOBS;
+    const visibleItems = showAll ? items : items.slice(-INITIAL_VISIBLE_JOBS);
+    const existingTurns = Array.from(list.children).filter((el) => el.dataset?.jobId);
+    const existingById = new Map(existingTurns.map((el) => [el.dataset.jobId, el]));
     const sameOrder =
-      existingById.size === items.length &&
-      items.every((job, idx) => list.children[idx]?.dataset?.jobId === job.id);
+      existingById.size === visibleItems.length &&
+      visibleItems.every((job, idx) => existingTurns[idx]?.dataset?.jobId === job.id);
 
+    const existingMore = list.querySelector(":scope > .development-history-more");
     if (sameOrder) {
-      for (const job of items) {
+      if (hiddenCount > 0) {
+        if (existingMore) {
+          existingMore.textContent = `過去の履歴を表示（残り ${hiddenCount}件）`;
+        } else {
+          const moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.className = "development-history-more";
+          moreBtn.textContent = `過去の履歴を表示（残り ${hiddenCount}件）`;
+          moreBtn.addEventListener("click", () => {
+            if (threadId) expandedHistoryThreads.add(threadId);
+            if (currentThread?.jobs) renderJobHistory(currentThread.jobs);
+          });
+          list.prepend(moreBtn);
+        }
+      } else if (existingMore) {
+        existingMore.remove();
+      }
+      for (const job of visibleItems) {
         const currentEl = existingById.get(job.id);
         if (currentEl?.dataset.editingGoal === "true") {
           continue;
@@ -1608,7 +1706,19 @@
         currentEl.replaceWith(replacement);
       }
     } else {
-      list.replaceChildren(...items.map((job, index) => buildTurnElement(job, index === items.length - 1)));
+      const nodes = visibleItems.map((job) => buildTurnElement(job, job === items.at(-1)));
+      if (hiddenCount > 0) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "development-history-more";
+        moreBtn.textContent = `過去の履歴を表示（残り ${hiddenCount}件）`;
+        moreBtn.addEventListener("click", () => {
+          if (threadId) expandedHistoryThreads.add(threadId);
+          if (currentThread?.jobs) renderJobHistory(currentThread.jobs);
+        });
+        nodes.unshift(moreBtn);
+      }
+      list.replaceChildren(...nodes);
     }
 
     if (justSubmittedThreadId && justSubmittedThreadId === currentThread?.thread_id) {
