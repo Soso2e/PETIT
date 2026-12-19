@@ -347,3 +347,39 @@ def manage_admins(body: AdminCommandRequest, authorization: str | None = Header(
     if removed:
         return {"status": "ok", "reply": f"<@{target}> を管理者から解除しました。"}
     return {"status": "ok", "reply": f"<@{target}> は登録管理者ではありません。"}
+
+
+class HelpCommandRequest(BaseModel):
+    author_id: str = Field(min_length=1, max_length=40, pattern=r"^[0-9]+$")
+    guild_id: str | None = Field(default=None, max_length=40, pattern=r"^[0-9]+$")
+    manage_guild: bool = False
+    permissions: int | None = None
+
+
+@router.post("/api/channels/discord/help")
+def command_help(body: HelpCommandRequest, authorization: str | None = Header(default=None)) -> dict:
+    """Return `/petit help` text filtered to the caller's actual permissions."""
+    _authorize(authorization)
+    from .channels.discord.relay import format_help
+
+    owner = owner_id()
+    is_initial_owner = bool(owner and hmac.compare_digest(body.author_id, owner))
+    probe = DiscordEvent(
+        event_id="0",
+        channel_id="0",
+        guild_id=body.guild_id,
+        author_id=body.author_id,
+        message="-",
+    )
+    can_digest = mode_for(probe) == "owner"
+    in_guild = body.guild_id is not None
+    has_manage_guild = bool(
+        in_guild and (body.manage_guild or (body.permissions is not None and (body.permissions & 0x20)))
+    )
+    reply = format_help(
+        in_guild=in_guild,
+        manage_guild=has_manage_guild,
+        can_digest=can_digest,
+        can_admin=is_initial_owner,
+    )
+    return {"status": "ok", "reply": reply}

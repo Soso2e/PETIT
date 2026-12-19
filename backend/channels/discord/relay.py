@@ -234,13 +234,75 @@ def coding_notice_text(item: dict) -> str:
     return f"{header}\n\n{detail}"[:LIMIT]
 
 
-SLASH_SUBCOMMANDS = {"setup", "reset", "me", "forget-me", "archive", "digest", "admin", "channel"}
+SLASH_SUBCOMMANDS = {"setup", "reset", "me", "forget-me", "archive", "digest", "admin", "channel", "help"}
 SLASH_ACTION_GROUPS = {
     "archive": {"init", "sync", "list", "schedule", "register", "unregister"},
     "digest": {"register", "unregister", "list", "preview"},
     "admin": {"add", "remove", "list"},
     "channel": {"add", "remove", "list"},
 }
+
+
+def format_help(
+    *,
+    in_guild: bool,
+    manage_guild: bool,
+    can_digest: bool,
+    can_admin: bool,
+) -> str:
+    """Build an ephemeral `/petit help` message filtered to the caller's permissions."""
+    sections: list[str] = ["**PETIT Discord コマンド一覧（あなたに使えるもの）**"]
+
+    general_lines = ["- `/petit help` — このヘルプを表示（自分のみ）"]
+    if in_guild:
+        general_lines.extend([
+            "- `/petit me [display_name] [role_note] [memo]` — 自分のサーバー内プロフィールを確認・更新（チャット可）",
+            "- `/petit forget-me` — このサーバー内の自分の記録を全消去（チャット可）",
+            "- `/petit archive list` — 保存対象チャンネルと毎朝同期設定を表示（チャット可）",
+            "- `/petit channel list` — メンションなし応答チャンネルの一覧を表示（チャット可）",
+        ])
+    sections.append("**基本**\n" + "\n".join(general_lines))
+
+    if in_guild and manage_guild:
+        sections.append(
+            "**サーバー管理**\n"
+            "- `/petit setup [timezone] [daily_call_limit] [daily_token_limit]` — このサーバーで Guild モードを有効化\n"
+            "- `/petit reset` — このサーバーの設定と保存データを削除\n"
+            "- `/petit archive init [time]` — 全チャンネル登録＋全期間スキャン＋毎朝同期 ON\n"
+            "- `/petit archive sync [channel] [days]` — 過去ログを今すぐ同期（`0`=前回続き/全期間）\n"
+            "- `/petit archive schedule [time] [enabled]` — 毎朝同期の時刻・ON/OFF を設定（チャット可）\n"
+            "- `/petit archive register <channel>` — チャンネルを保存対象に追加（チャット可）\n"
+            "- `/petit archive unregister <channel>` — チャンネルを保存対象から除外（チャット可）\n"
+            "- `/petit channel add <channel>` — メンションなし応答チャンネルに追加（チャット可）\n"
+            "- `/petit channel remove <channel>` — メンションなし応答チャンネルから解除（チャット可）"
+        )
+
+    if can_digest:
+        sections.append(
+            "**毎日の進捗投稿（持ち主・管理者）**\n"
+            "- `/petit digest register [time] [day] [channel]` — 毎日の進捗投稿を登録\n"
+            "- `/petit digest unregister [channel]` — 毎日の進捗投稿を解除\n"
+            "- `/petit digest list` — 登録一覧を表示\n"
+            "- `/petit digest preview [day]` — 進捗投稿を今すぐ自分だけに表示"
+        )
+
+    if can_admin:
+        sections.append(
+            "**PETIT管理者管理（初期管理者のみ）**\n"
+            "- `/petit admin add <user>` — PETIT管理者に追加\n"
+            "- `/petit admin remove <user>` — PETIT管理者から解除\n"
+            "- `/petit admin list` — PETIT管理者の一覧を表示"
+        )
+
+    notes: list[str] = []
+    if not in_guild:
+        notes.append("サーバー専用コマンドはサーバー内で `/petit help` を実行すると表示されます。")
+    else:
+        notes.append("「チャット可」のコマンドは、Guild モードの会話から自然言語でも実行できます。")
+    notes.append("会話・リマインダー登録などはスラッシュコマンドなしでそのまま使えます。")
+    sections.append("\n".join(f"- {n}" for n in notes))
+
+    return "\n\n".join(sections)
 
 
 def parse_slash(data: dict | None) -> tuple[str, dict] | None:

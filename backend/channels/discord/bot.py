@@ -32,6 +32,7 @@ from .relay import (
     coding_notice_text,
     extract,
     format_channel_context,
+    format_help,
     notification_text,
     parse_button,
     parse_slash,
@@ -240,6 +241,9 @@ class CoreClient:
 
     async def admin_command(self, body: dict) -> dict:
         return await self._call("POST", "/api/channels/discord/admins", return_error=True, json=body) or {"reply": UNAVAILABLE}
+
+    async def help_command(self, body: dict) -> dict:
+        return await self._call("POST", "/api/channels/discord/help", return_error=True, json=body) or {}
 
     async def guild_no_mention_channels(self, guild_id: str) -> dict:
         return await self._call("GET", f"/api/guild/{guild_id}/no-mention-channels") or {}
@@ -779,6 +783,23 @@ async def dispatch_slash_interaction(
     parsed = parse_slash(data)
     if parsed is None:
         return None
+    if parsed[0] == "help":
+        has_perm = manage_guild or bool(permissions and (permissions & 0x20))
+        result = await core.help_command({
+            "author_id": author_id,
+            "guild_id": guild_id,
+            "manage_guild": manage_guild,
+            "permissions": permissions,
+        })
+        reply = result.get("reply")
+        if isinstance(reply, str) and reply.strip():
+            return reply
+        return format_help(
+            in_guild=bool(guild_id),
+            manage_guild=has_perm,
+            can_digest=False,
+            can_admin=False,
+        )
     if parsed[0] == "admin":
         params = parsed[1]
         target_user = params.get("user")
@@ -1207,6 +1228,10 @@ def build_client(core: CoreClient):
 
     client = PetitClient(intents=intents, allowed_mentions=discord.AllowedMentions.none())
     petit_group = app_commands.Group(name="petit", description="プティのサーバー設定・プロフィール管理")
+
+    @petit_group.command(name="help", description="自分に使える /petit コマンド一覧を表示します（自分のみ表示）")
+    async def _cmd_help(interaction: discord.Interaction):
+        pass
 
     @petit_group.command(name="setup", description="このサーバーでプティの Guild モードを有効化します（管理者のみ）")
     async def _cmd_setup(interaction: discord.Interaction, timezone: str = "Asia/Tokyo",
