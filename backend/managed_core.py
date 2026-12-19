@@ -155,7 +155,12 @@ async def serve(args):
     ))
 
     async def wait_for_restart():
-        while not (core_restart.requested.is_set() or reload_requested.is_set()):
+        while not core_restart.requested.is_set():
+            if reload_requested.is_set():
+                from . import coding_jobs
+
+                if await asyncio.to_thread(coding_jobs.prepare_reload):
+                    break
             await asyncio.sleep(0.2)
         # Give the HTTP response time to reach the browser before shutting down.
         await asyncio.sleep(0.5)

@@ -44,6 +44,65 @@ def synthetic_agent(provider, target, goal, invoke, check, progress):
     return "合成Agentで変更しました。実テストは未実施です。"
 
 
+def test_automatic_core_reload_waits_for_running_job(repository, monkeypatch):
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    from backend import core_restart, managed_core
+
+    running = jobs.create("running", str(repository), "active job", "codex", approved=True)["job_id"]
+    entered = threading.Event()
+    release = threading.Event()
+
+    def run_agent(provider, target, goal, invoke, check, progress):
+        entered.set()
+        assert release.wait(8)
+        check()
+        return "Job completed after the file change."
+
+    async def file_change(*args, **kwargs):
+        yield {(2, "backend/coding_jobs.py")}
+
+    class Server:
+        started = True
+        should_exit = False
+
+        async def serve(self):
+            # The old Core exits after its 0.5-second response grace period.
+            await asyncio.sleep(0.8)
+            assert not self.should_exit
+            assert jobs.get(running)["status"] == "running"
+            assert jobs.claim_next() is None
+            release.set()
+            async with asyncio.timeout(5):
+                while not self.should_exit:
+                    await asyncio.sleep(0.01)
+            assert jobs.claim_next() is None
+            assert jobs.get(queued)["status"] == "queued"
+
+    monkeypatch.setattr(coding_agents, "run", run_agent)
+    monkeypatch.setattr(core_restart, "requested", threading.Event())
+    monkeypatch.setattr(core_restart, "managed", False)
+    monkeypatch.setattr(core_restart, "development_mode", False)
+    monkeypatch.setattr(jobs, "_reload_pending", threading.Event())
+    monkeypatch.setitem(sys.modules, "watchfiles", SimpleNamespace(PythonFilter=object, awatch=file_change))
+    monkeypatch.setattr(managed_core.uvicorn, "Server", lambda config: Server())
+    assert jobs.dispatch() == 1
+    try:
+        assert entered.wait(5)
+        queued = jobs.create("queued", str(repository), "next job", "codex", approved=True)["job_id"]
+        args = SimpleNamespace(reload=True, port=8000, env_file=None)
+        assert asyncio.run(managed_core.serve(args)) == managed_core.RELOAD_EXIT_CODE
+        assert jobs.get(running)["status"] == "ready_for_review"
+        assert jobs.get(queued)["status"] == "queued"
+    finally:
+        release.set()
+        with jobs._lock:
+            threads = list(jobs._job_threads)
+        for worker in threads:
+            worker.join(5)
+
+
 def test_job_progress_stream_requires_admin_and_omits_job_details(repository, client):
     job_id = jobs.create("progress", str(repository), "private goal", "antigravity_cli")["job_id"]
     route = f"/api/coding/jobs/{job_id}/stream"
@@ -1009,6 +1068,8 @@ def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, developm
     assert loaded["pr"]["number"] == 42
 
     calls = []
+    checking = threading.Event()
+    release_checks = threading.Event()
     checks_reads = iter([
         json.dumps([{"name": "ci", "state": "IN_PROGRESS", "bucket": "pending"}]),
         json.dumps([{"name": "ci", "state": "SUCCESS", "bucket": "pass"}]),
@@ -1019,6 +1080,8 @@ def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, developm
         if args[:2] == ("pr", "view"):
             return json.dumps({"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "url": pr["url"]})
         if args[:2] == ("pr", "checks"):
+            checking.set()
+            assert release_checks.wait(5)
             return next(checks_reads)
         if args[:2] == ("pr", "merge"):
             return "Merged"
@@ -1027,9 +1090,22 @@ def test_detect_open_pr_and_ci_merge_completes_without_review(isolated, developm
     monkeypatch.setattr(jobs, "_gh", fake_gh_merge)
     monkeypatch.setattr(jobs, "CI_MERGE_POLL_SECONDS", 0.01)
 
-    with db.write_transaction() as connection:
-        connection.execute("UPDATE coding_jobs SET status='merging' WHERE id=?", (job_id,))
-    jobs._run_merge_after_ci(job_id)
+    monkeypatch.setattr(jobs, "_reload_pending", threading.Event())
+    waiting = jobs.create_development("ci-merge-waiting", str(repo), "Next PR", direct=True)
+    jobs.finish(waiting["id"], "ready_for_review", checks={"ok": True, "pr": pr})
+    jobs.start_merge_after_ci(job_id)
+    with jobs._lock:
+        worker, = jobs._job_threads
+    try:
+        assert checking.wait(5)
+        assert jobs.prepare_reload() is False
+        with pytest.raises(jobs.JobConflictError, match="自動リロード待ち"):
+            jobs.start_merge_after_ci(waiting["id"])
+        assert jobs.get(waiting["id"])["status"] == "ready_for_review"
+    finally:
+        release_checks.set()
+        worker.join(5)
+    assert jobs.prepare_reload() is True
 
     final = jobs.get(job_id)
     assert final["status"] == "completed"
