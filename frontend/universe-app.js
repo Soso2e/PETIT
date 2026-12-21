@@ -257,20 +257,27 @@
     orbitLastFrame = 0;
   };
 
+  const isOrbitVisible = () => (
+    !document.hidden
+    && Boolean(nodesEl?.children.length)
+    && !nodesEl.closest("[data-view-panel]")?.hidden
+  );
+
   const startOrbitMotion = () => {
-    if (reducedMotion.matches || !nodesEl?.children.length) {
+    if (reducedMotion.matches || !isOrbitVisible()) {
       stopOrbitMotion();
       return;
     }
     if (orbitFrame != null) return;
     const tick = (timestamp) => {
-      const focusPanelHidden = Boolean(nodesEl.closest("[data-view-panel]")?.hidden);
-      const paused = document.hidden
-        || focusPanelHidden;
+      if (reducedMotion.matches || !isOrbitVisible()) {
+        stopOrbitMotion();
+        return;
+      }
       if (!orbitLastFrame) orbitLastFrame = timestamp;
       const delta = Math.min(50, Math.max(0, timestamp - orbitLastFrame));
       orbitLastFrame = timestamp;
-      if (!paused) orbitClock += delta / 1000;
+      orbitClock += delta / 1000;
       const nodes = Array.from(nodesEl.querySelectorAll(".space-node[data-orbit-index]"));
       nodes.forEach((node) => {
         const position = orbitPosition(
@@ -1592,7 +1599,12 @@
   chatModelSelectEl?.addEventListener("change", () => updateModelRouting("chat", chatModelSelectEl.value));
   agentModelSelectEl?.addEventListener("change", () => updateModelRouting("agent", agentModelSelectEl.value));
 
-  window.addEventListener("petit:panel-change", () => renderCurrentDetail());
+  window.addEventListener("petit:panel-change", () => {
+    renderCurrentDetail();
+    startOrbitMotion();
+  });
+  window.addEventListener("petit:area-change", () => startOrbitMotion());
+  document.addEventListener("visibilitychange", () => startOrbitMotion());
 
   window.setInterval(() => {
     if (document.hidden) return;

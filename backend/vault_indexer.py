@@ -10,6 +10,7 @@ import hashlib
 import logging
 import os
 import re
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,8 @@ CHUNK_CHARS = int(os.getenv("PETIT_VAULT_CHUNK_CHARS", "1600"))
 CHUNK_OVERLAP = int(os.getenv("PETIT_VAULT_CHUNK_OVERLAP", "160"))
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 _WORD_RE = re.compile(r"[a-zA-Z0-9_+-]{2,}|[一-龯ぁ-んァ-ヶー]{2,}")
-_TEXT_CACHE: dict[str, tuple[int, int, str]] = {}
+MAX_TEXT_CACHE_ENTRIES = max(0, int(os.getenv("PETIT_VAULT_TEXT_CACHE_SIZE", "256")))
+_TEXT_CACHE: OrderedDict[str, tuple[int, int, str]] = OrderedDict()
 
 
 def index_configured_vaults(max_files: int | None = None) -> dict[str, Any]:
@@ -254,12 +256,18 @@ def _sections(text: str) -> list[tuple[str, str]]:
 def _read_text(path: Path) -> str:
     stat = path.stat()
     key = str(path)
-    cached = _TEXT_CACHE.get(key)
     signature = (stat.st_mtime_ns, stat.st_size)
-    if cached and cached[:2] == signature:
-        return cached[2]
+    if MAX_TEXT_CACHE_ENTRIES > 0:
+        cached = _TEXT_CACHE.get(key)
+        if cached and cached[:2] == signature:
+            _TEXT_CACHE.move_to_end(key)
+            return cached[2]
     text = path.read_text(encoding="utf-8", errors="replace")
-    _TEXT_CACHE[key] = (signature[0], signature[1], text)
+    if MAX_TEXT_CACHE_ENTRIES > 0:
+        _TEXT_CACHE[key] = (signature[0], signature[1], text)
+        _TEXT_CACHE.move_to_end(key)
+        while len(_TEXT_CACHE) > MAX_TEXT_CACHE_ENTRIES:
+            _TEXT_CACHE.popitem(last=False)
     return text
 
 
