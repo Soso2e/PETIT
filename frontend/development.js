@@ -70,26 +70,43 @@
       }
     }
   });
+  let disconnectObserver = null;
+  let disconnectObserving = false;
+
+  function stopDisconnectObserverIfIdle() {
+    if (disconnectObserving && progressStreams.size === 0 && proposalPolls.size === 0) {
+      disconnectObserver?.disconnect();
+      disconnectObserving = false;
+    }
+  }
+
+  function ensureDisconnectObserver() {
+    if (disconnectObserving || typeof MutationObserver !== "function") return;
+    if (!disconnectObserver) {
+      disconnectObserver = new MutationObserver(() => {
+        for (const element of progressStreams.keys()) {
+          if (!element.isConnected) closeProgress(element);
+        }
+        for (const [box, poll] of proposalPolls) {
+          if (!box.isConnected) {
+            poll.stop();
+            proposalPolls.delete(box);
+          }
+        }
+        stopDisconnectObserverIfIdle();
+      });
+    }
+    disconnectObserver.observe(document.documentElement, { childList: true, subtree: true });
+    disconnectObserving = true;
+  }
+
   function closeProgress(element) {
     const progress = progressStreams.get(element);
     progress?.stream.close();
     progress?.finish?.();
     progressStreams.delete(element);
     delete element.dataset.progressStream;
-  }
-
-  if (typeof MutationObserver === "function") {
-    new MutationObserver(() => {
-      for (const element of progressStreams.keys()) {
-        if (!element.isConnected) closeProgress(element);
-      }
-      for (const [box, poll] of proposalPolls) {
-        if (!box.isConnected) {
-          poll.stop();
-          proposalPolls.delete(box);
-        }
-      }
-    }).observe(document.documentElement, { childList: true, subtree: true });
+    stopDisconnectObserverIfIdle();
   }
 
   function formatEventLine(event) {
@@ -211,6 +228,7 @@
         streamCtrl?.finish();
       },
     });
+    ensureDisconnectObserver();
     const finishIfDone = (status) => {
       if (!active.has(status)) {
         flushDraft();
@@ -626,11 +644,14 @@
         else box.textContent = error.message;
       } finally {
         refreshing = false;
-        if (!continuePolling) proposalPolls.delete(box);
-        else if (!document.hidden) timer = setTimeout(refresh, 3000);
+        if (!continuePolling) {
+          proposalPolls.delete(box);
+          stopDisconnectObserverIfIdle();
+        } else if (!document.hidden) timer = setTimeout(refresh, 3000);
       }
     }
     proposalPolls.set(box, { stop, refresh });
+    ensureDisconnectObserver();
     void refresh();
   }
 
