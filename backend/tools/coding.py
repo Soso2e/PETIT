@@ -88,7 +88,7 @@ def propose_development_job(repository: str, goal: str, dev_thread_id: str | Non
         root = jobs.require_repository(repository) if repository else None
         target_thread_id = development_threads.create(
             repository=str(root) if root else "",
-            title=goal.strip()[:120],
+            title="",
         )["thread_id"]
     else:
         target_thread_id = thread_id
@@ -137,7 +137,7 @@ def delegate_coding_task(repository: str, goal: str, provider: str, base_commit:
         # External agents get a fresh Develop thread per delegation (#610),
         # so unrelated requests never share a checkout or CLI session.
         root = jobs.require_repository(repository)
-        thread_id = development_threads.create(repository=str(root), title=goal.strip()[:120])["thread_id"]
+        thread_id = development_threads.create(repository=str(root), title="")["thread_id"]
     created = jobs.create("coding:" + request_id, repository, goal, provider, approved=True,
                           task_id=task_id, project_id=project_id, base_commit=base_commit,
                           thread_id=thread_id, turn_id=request_id, research=research,

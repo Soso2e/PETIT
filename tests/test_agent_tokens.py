@@ -49,8 +49,19 @@ def client():
     return test_client
 
 
-def issue(client, scopes=("tasks:read",), agent_name="muse"):
-    response = client.post("/api/setup/agent-tokens", json={"agent_name": agent_name, "scopes": list(scopes)})
+def issue(
+    client,
+    scopes=("tasks:read",),
+    agent_name="muse",
+    allowed_repositories=None,
+    auto_approve_delegation=False,
+):
+    payload = {"agent_name": agent_name, "scopes": list(scopes)}
+    if allowed_repositories is not None:
+        payload["allowed_repositories"] = list(allowed_repositories)
+    if auto_approve_delegation:
+        payload["auto_approve_delegation"] = True
+    response = client.post("/api/setup/agent-tokens", json=payload)
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -185,6 +196,7 @@ def test_agent_token_complete_coding_task_via_tool_and_rest(client, tmp_path, mo
     repo = tmp_path / "repo"
     repo.mkdir()
     settings.update({"coding_roots": [str(repo)]})
+    jobs.ensure_schema()
     monkeypatch.setattr(development_models, "select", lambda *a, **kw: ("codex", "test-model", {"model_key": "codex_sol"}))
 
     app = client.app
@@ -241,3 +253,113 @@ def test_agent_token_complete_coding_task_via_tool_and_rest(client, tmp_path, mo
     assert body2["status"] == "completed"
     assert body2["review_note"] == "PR #185マージ確認"
     assert body2["reviewed_by"] == "agent:Muse"
+    assert agent_tokens.audit_detail_for("POST", "/api/coding/jobs/job-1/complete") == "complete_job=job-1"
+    assert agent_tokens.audit_detail_for("POST", "/api/coding/jobs/job-1/pre-review") == "pre_review_job=job-1"
+
+
+def test_external_delegation_schedules_thread_title_refinement(client, tmp_path, monkeypatch):
+    import subprocess
+    from unittest.mock import patch
+
+    from backend import (
+        coding_api,
+        coding_jobs as jobs,
+        conversation_store as store,
+        development_models,
+        thread_titles,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    settings.update({"coding_roots": [str(repo)]})
+    jobs.ensure_schema()
+    monkeypatch.setattr(development_models, "select", lambda *a, **kw: ("codex", "test-model", {"model_key": "codex_sol"}))
+    monkeypatch.setattr(
+        development_models,
+        "default_for_provider",
+        lambda p: (p, "test-model", {"model_key": "codex_sol"}),
+    )
+    monkeypatch.setattr("backend.brain_priority.permitted", lambda *a, **kw: True)
+    monkeypatch.setattr("backend.brain_priority.target", lambda p: {"configured": True, "model": "test-model"})
+
+    app = client.app
+    app.include_router(agent_tokens.agent_router)
+    app.include_router(coding_api.router)
+
+    # 1. auto_approve_delegation=True: propose_development_job and delegate_coding_task
+    auto_tok = issue(
+        client,
+        scopes=("coding:read", "coding:write"),
+        agent_name="MuseAuto",
+        allowed_repositories=[str(repo)],
+        auto_approve_delegation=True,
+    )
+    with patch("backend.chat._artifact_executor.submit") as submit_mock:
+        res_propose = client.post(
+            "/api/agent/tools/propose_development_job",
+            json={"repository": str(repo), "goal": "外部トークンからの自動承認ジョブで題名改正する"},
+            headers=bearer(auto_tok["token"]),
+        )
+        assert res_propose.status_code == 200, res_propose.text
+        dev_tid_1 = res_propose.json()["dev_thread_id"]
+        assert store.thread(dev_tid_1)["title"] == ""
+        scheduled_1 = [(c.args[0], c.args[1], c.args[2]) for c in submit_mock.call_args_list]
+        assert (
+            thread_titles.ensure_thread_title,
+            dev_tid_1,
+            "外部トークンからの自動承認ジョブで題名改正する",
+        ) in scheduled_1
+
+        submit_mock.reset_mock()
+        res_delegate = client.post(
+            "/api/agent/tools/delegate_coding_task",
+            json={
+                "repository": str(repo),
+                "goal": "delegate経路の外部ジョブで題名改正する",
+                "provider": "codex",
+                "base_commit": head,
+            },
+            headers=bearer(auto_tok["token"]),
+        )
+        assert res_delegate.status_code == 200, res_delegate.text
+        dev_tid_2 = res_delegate.json()["dev_thread_id"]
+        assert store.thread(dev_tid_2)["title"] == ""
+        scheduled_2 = [(c.args[0], c.args[1], c.args[2]) for c in submit_mock.call_args_list]
+        assert (
+            thread_titles.ensure_thread_title,
+            dev_tid_2,
+            "delegate経路の外部ジョブで題名改正する",
+        ) in scheduled_2
+
+    # 2. auto_approve_delegation=False: propose_development_job still schedules title refinement
+    manual_tok = issue(
+        client,
+        scopes=("coding:read", "coding:write"),
+        agent_name="MuseManual",
+        allowed_repositories=[str(repo)],
+        auto_approve_delegation=False,
+    )
+    with patch("backend.chat._artifact_executor.submit") as submit_mock:
+        res_manual = client.post(
+            "/api/agent/tools/propose_development_job",
+            json={"repository": str(repo), "goal": "承認待ちの外部ジョブでも題名改正する"},
+            headers=bearer(manual_tok["token"]),
+        )
+        assert res_manual.status_code == 200, res_manual.text
+        dev_tid_3 = res_manual.json()["dev_thread_id"]
+        assert store.thread(dev_tid_3)["title"] == ""
+        scheduled_3 = [(c.args[0], c.args[1], c.args[2]) for c in submit_mock.call_args_list]
+        assert (
+            thread_titles.ensure_thread_title,
+            dev_tid_3,
+            "承認待ちの外部ジョブでも題名改正する",
+        ) in scheduled_3
+
