@@ -382,6 +382,14 @@ def audit_detail_for(method: str, path: str) -> str | None:
         return "core_restart"
     if method == "POST" and path == DISPLAY_WAKE_PATH:
         return "display_wake"
+    if method == "POST" and path.startswith("/api/coding/jobs/") and path.endswith("/complete"):
+        job_id = path[len("/api/coding/jobs/"):-len("/complete")]
+        if job_id and "/" not in job_id:
+            return f"complete_job={job_id}"
+    if method == "POST" and path.startswith("/api/coding/jobs/") and path.endswith("/pre-review"):
+        job_id = path[len("/api/coding/jobs/"):-len("/pre-review")]
+        if job_id and "/" not in job_id:
+            return f"pre_review_job={job_id}"
     return None
 
 
