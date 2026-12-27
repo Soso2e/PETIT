@@ -51,7 +51,7 @@ Muse や Dots など外部AIエージェントが、PETIT Core を共通実行�
 | `schedule:write` | Tool: `add_schedule`（**ローカル予定のみ**。`destination` が `local` 以外は拒否） |
 | `notifications:write` | Tool: `create_reminder` / `manage_reminder` |
 | `work:write` | Tool: `start_work_session` / `update_work_session` / `record_past_work` / `delete_work_session` |
-| `coding:write` | Tool: `propose_development_job` / `delegate_coding_task` / `add_coding_repository` / `cancel_coding_task`。うち委任系2つは後述の**リポジトリ許可リスト**も必須 |
+| `coding:write` | Tool: `propose_development_job` / `delegate_coding_task` / `add_coding_repository` / `complete_coding_task` / `cancel_coding_task`、REST: `POST /api/coding/jobs/{id}/complete` / `POST /api/coding/jobs/{id}/pre-review` / `POST /api/coding/jobs/{id}/sync-pr` / `POST /api/coding/jobs/sync-prs`。うち委任系2つは後述の**リポジトリ許可リスト**も必須 |
 | `jobs:write` | Tool: `delegate_background_research`、REST: `POST /api/agent-tasks/{id}/cancel`（対応Toolが無いためこの1経路だけREST開放。開始はTool経由） |
 | `memory:write` | Tool: `save_memory` |
 | `delegations:write` | Tool: `delegate_to_agent` / `cancel_delegation`（catalogの可用性は既存ルールで文脈依存。可否は実行時に決まる） |
