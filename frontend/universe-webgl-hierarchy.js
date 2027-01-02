@@ -8,6 +8,7 @@
   let scheduled = false;
   let normalizing = false;
   let actionBridge = null;
+  let lastRenderSignature = "";
 
   const text = (value, fallback = "") => String(value ?? "").trim() || fallback;
   const taskKey = (task, index = 0) => String(task?.id || task?.external_id || task?.url || `task-${index}`);
@@ -193,8 +194,24 @@
       const alreadyNormalized = Boolean(
         grid.querySelector(':scope > .univ-task-system[data-webgl-normalized="true"]'),
       );
-      const originals = alreadyNormalized ? existingOriginalActions() : collectOriginalActions(grid);
       const systems = buildHierarchy(tasks);
+      const nextSignature = JSON.stringify(systems.map(({ root, children }, index) => [
+        taskKey(root, tasks.indexOf(root)),
+        text(root.title),
+        text(root.project_title || root.root_title || root.title, "Task"),
+        priorityOf(root),
+        dueStateOf(root),
+        text(root.area, "unsorted").toLowerCase(),
+        index % 5,
+        children.map((child) => [
+          taskKey(child, tasks.indexOf(child)),
+          text(child.title),
+          priorityOf(child),
+          dueStateOf(child),
+        ]),
+      ]));
+      if (alreadyNormalized && nextSignature === lastRenderSignature) return;
+      const originals = alreadyNormalized ? existingOriginalActions() : collectOriginalActions(grid);
       const fragment = document.createDocumentFragment();
 
       systems.forEach(({ root, children }, index) => {
@@ -227,6 +244,7 @@
 
       grid.replaceChildren(fragment);
       grid.dataset.webglHierarchyReady = "true";
+      lastRenderSignature = nextSignature;
       window.dispatchEvent(new CustomEvent("petit:universe-rendered", {
         detail: { source: SOURCE, systems: systems.length, tasks: tasks.length },
       }));
@@ -249,7 +267,10 @@
     if (event.detail?.source === SOURCE) return;
     schedule();
   });
-  window.addEventListener("petit:panel-change", schedule);
+  window.addEventListener("petit:panel-change", (event) => {
+    const panel = event?.detail?.panel;
+    if (!panel || panel === "universe") schedule();
+  });
 
   window.PetitUnivWebGLHierarchy = {
     initialized: true,

@@ -257,4 +257,6 @@ def test_develop_defers_collapsed_dom_and_throttles_live_updates():
     assert ".development-history-more" in css
 
     webgl = read("universe-webgl-scene.js")
-    assert 'if (area && area !== "universe") return;' in webgl
+    assert 'if (area && area !== "univ" && area !== "universe") return;' in webgl
+    assert 'if (panel && panel !== "universe") return;' in webgl
+    assert "lastModelSignature" in webgl

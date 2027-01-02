@@ -10,12 +10,16 @@
   const activePanel = () => document.querySelector("[data-view-panel].is-active:not([hidden])");
   const activeView = () => activePanel()?.dataset.viewPanel || "";
 
+  const fadeBoundPanels = new WeakSet();
   const replayViewFade = (panel) => {
     if (!(panel instanceof HTMLElement) || reducedMotion.matches) return;
     panel.classList.remove("petit-view-fade");
     void panel.offsetWidth;
     panel.classList.add("petit-view-fade");
-    panel.addEventListener("animationend", () => panel.classList.remove("petit-view-fade"), { once: true });
+    if (!fadeBoundPanels.has(panel)) {
+      fadeBoundPanels.add(panel);
+      panel.addEventListener("animationend", () => panel.classList.remove("petit-view-fade"));
+    }
   };
 
   const updateActiveView = () => {

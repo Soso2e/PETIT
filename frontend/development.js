@@ -76,20 +76,35 @@
     progress?.finish?.();
     progressStreams.delete(element);
     delete element.dataset.progressStream;
+    syncDisconnectObserver();
   }
 
-  if (typeof MutationObserver === "function") {
-    new MutationObserver(() => {
-      for (const element of progressStreams.keys()) {
-        if (!element.isConnected) closeProgress(element);
+  let disconnectObserver = null;
+  let disconnectObserving = false;
+  function syncDisconnectObserver() {
+    if (typeof MutationObserver !== "function") return;
+    const needed = progressStreams.size > 0 || proposalPolls.size > 0;
+    if (needed && !disconnectObserving) {
+      if (!disconnectObserver) {
+        disconnectObserver = new MutationObserver(() => {
+          for (const element of progressStreams.keys()) {
+            if (!element.isConnected) closeProgress(element);
+          }
+          for (const [box, poll] of proposalPolls) {
+            if (!box.isConnected) {
+              poll.stop();
+              proposalPolls.delete(box);
+            }
+          }
+          syncDisconnectObserver();
+        });
       }
-      for (const [box, poll] of proposalPolls) {
-        if (!box.isConnected) {
-          poll.stop();
-          proposalPolls.delete(box);
-        }
-      }
-    }).observe(document.documentElement, { childList: true, subtree: true });
+      disconnectObserver.observe(document.documentElement, { childList: true, subtree: true });
+      disconnectObserving = true;
+    } else if (!needed && disconnectObserving) {
+      disconnectObserver.disconnect();
+      disconnectObserving = false;
+    }
   }
 
   function formatEventLine(event) {
@@ -211,6 +226,7 @@
         streamCtrl?.finish();
       },
     });
+    syncDisconnectObserver();
     const finishIfDone = (status) => {
       if (!active.has(status)) {
         flushDraft();
@@ -626,11 +642,12 @@
         else box.textContent = error.message;
       } finally {
         refreshing = false;
-        if (!continuePolling) proposalPolls.delete(box);
+        if (!continuePolling) { proposalPolls.delete(box); syncDisconnectObserver(); }
         else if (!document.hidden) timer = setTimeout(refresh, 3000);
       }
     }
     proposalPolls.set(box, { stop, refresh });
+    syncDisconnectObserver();
     void refresh();
   }
 

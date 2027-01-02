@@ -1592,7 +1592,10 @@
   chatModelSelectEl?.addEventListener("change", () => updateModelRouting("chat", chatModelSelectEl.value));
   agentModelSelectEl?.addEventListener("change", () => updateModelRouting("agent", agentModelSelectEl.value));
 
-  window.addEventListener("petit:panel-change", () => renderCurrentDetail());
+  window.addEventListener("petit:panel-change", (event) => {
+    const panel = event?.detail?.panel;
+    if (!panel || panel === "universe" || panel === "focus") renderCurrentDetail();
+  });
 
   window.setInterval(() => {
     if (document.hidden) return;

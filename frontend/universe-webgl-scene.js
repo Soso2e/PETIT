@@ -53,6 +53,7 @@
     animatedMeshes: [],
     visualTweens: new Map(),
     seenBodies: new Set(),
+    lastModelSignature: "",
     selectedTaskId: null,
     cameraTween: null,
     // True while OrbitControls owns a drag/pinch/wheel gesture.
@@ -1041,6 +1042,22 @@
       if (!state.map) return;
     }
 
+    const models = readModel();
+    const modelSignature = JSON.stringify(models.map((model) => [
+      model.taskId,
+      model.title,
+      model.project,
+      model.priority,
+      model.dueState,
+      model.variant,
+      model.children.map((child) => [child.taskId, child.title, child.priority, child.dueState]),
+    ]));
+    if (state.ready && state.sceneRoot && modelSignature === state.lastModelSignature) {
+      updateSelection();
+      requestRender();
+      return;
+    }
+
     const previousSelection = state.selectedTaskId;
     const previousPositions = new Map();
     state.entries.forEach((entry, taskId) => {
@@ -1050,6 +1067,7 @@
       previousPositions.set(String(taskId), position);
     });
     clearUniverse();
+    state.lastModelSignature = modelSignature;
 
     const coreEntry = {
       type: "core",
@@ -1063,7 +1081,6 @@
     state.sceneRoot.add(core);
     createLabel(coreEntry, core, "core");
 
-    const models = readModel();
     models.forEach((model, index) => {
       const position = parentPosition(index, models.length);
       const group = new THREE.Group();
@@ -1635,7 +1652,9 @@
   window.addEventListener("petit:universe-rendered", () => requestRebuild("universe-rendered"));
   document.addEventListener("petit:working-task", () => { if (state.ready) updateSelection(); });
   document.addEventListener("petit:tasks-updated", () => requestRebuild("tasks-updated"));
-  window.addEventListener("petit:panel-change", () => {
+  window.addEventListener("petit:panel-change", (event) => {
+    const panel = event?.detail?.panel;
+    if (panel && panel !== "universe") return;
     resize();
     requestRebuild("panel-change");
   });
@@ -1646,7 +1665,7 @@
   });
   window.addEventListener("petit:area-change", (event) => {
     const area = event?.detail?.area;
-    if (area && area !== "universe") return;
+    if (area && area !== "univ" && area !== "universe") return;
     resize();
     requestRebuild("area-change");
   });
