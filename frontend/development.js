@@ -779,6 +779,35 @@
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }
 
+  const VIEW_DEPTH = { home: 0, repo: 1, thread: 2 };
+
+  function animateViewEnter(element, direction = "fade") {
+    if (!element || element.hidden) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+    element.classList.remove("is-view-entering");
+    element.dataset.transitionDir = direction;
+    void element.offsetWidth;
+    element.classList.add("is-view-entering");
+    element.addEventListener("animationend", () => {
+      element.classList.remove("is-view-entering");
+    }, { once: true });
+  }
+
+  function renderLoadingState(target, message = "読み込み中…") {
+    if (!target) return;
+    const box = document.createElement("div");
+    box.className = "development-loading-state";
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+    const spinner = document.createElement("span");
+    spinner.className = "development-loading-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.textContent = message;
+    box.append(spinner, text);
+    target.replaceChildren(box);
+  }
+
   function show(view) {
     const prevView = currentView;
     currentView = view;
@@ -786,6 +815,12 @@
     const slot = view === "home" ? $("development-home-compose")
       : view === "repo" ? $("development-repo-compose") : $("development-thread-compose");
     moveComposer(slot, view === "home" ? "" : currentRepo);
+    if (prevView !== view) {
+      const prevDepth = VIEW_DEPTH[prevView] ?? 0;
+      const nextDepth = VIEW_DEPTH[view] ?? 0;
+      const dir = nextDepth > prevDepth ? "forward" : nextDepth < prevDepth ? "back" : "fade";
+      animateViewEnter(levels[view], dir);
+    }
     if (view !== "thread") {
       updateAutoModelOption(null);
       if (openingThread) { threadRequestSeq += 1; openingThread = false; }
@@ -1259,7 +1294,11 @@
     const preview = append(control, "span", shorten(latest?.latest_message || "まだ開発依頼はありません。"));
     preview.className = "development-thread-preview";
     attachThreadLongPress(control, data);
-    control.addEventListener("click", () => void openThread(data.thread_id));
+    control.addEventListener("click", () => void openThread(data.thread_id, {
+      title: data.title || "",
+      repository: data.repository || "",
+      control,
+    }));
   }
 
   function renderAttentionThreads(threads) {
@@ -1359,7 +1398,7 @@
         " / " + statusLabel(root.latest_job.status, root.latest_job)).className = "development-thread-preview";
       if (root.error) append(control, "span", root.error).className = "development-muted";
       control.disabled = Boolean(root.error);
-      control.addEventListener("click", () => void openRepository(root.path));
+      control.addEventListener("click", () => void openRepository(root.path, control));
     }
   }
 
@@ -1367,16 +1406,20 @@
     if (!developVisible() || workspaceLoading) return;
     workspaceLoading = true;
     try {
-      const snapshot = await api("/workspaces");
-      repositories = snapshot.repositories || [];
-      renderRepositories();
       if (currentView === "home") {
-        const all = await api("/threads");
+        const [snapshot, all] = await Promise.all([api("/workspaces"), api("/threads")]);
+        repositories = snapshot.repositories || [];
+        renderRepositories();
         renderAttentionThreads(all.threads);
         renderThreadList(all.threads.filter((item) => !item.repository), $("development-loose-threads"), "loose");
-      } else if (currentView === "repo") {
-        renderCurrentRepository();
-        await loadThreads(currentRepo, $("development-repo-threads"));
+      } else {
+        const snapshot = await api("/workspaces");
+        repositories = snapshot.repositories || [];
+        renderRepositories();
+        if (currentView === "repo") {
+          renderCurrentRepository();
+          await loadThreads(currentRepo, $("development-repo-threads"));
+        }
       }
     } catch (error) { if (!isCancelled(error)) report(error.message); }
     finally { workspaceLoading = false; }
@@ -1423,14 +1466,32 @@
     }
   }
 
-  async function openRepository(path) {
+  async function openRepository(path, trigger = null) {
     currentRepo = path;
     currentThread = null;
     newThreadId = undefined;
+    if (trigger) {
+      trigger.dataset.loading = "true";
+      trigger.setAttribute("aria-busy", "true");
+    }
     show("repo");
     renderCurrentRepository();
-    try { await loadThreads(path, $("development-repo-threads")); }
-    catch (error) { report(error.message); }
+    const target = $("development-repo-threads");
+    renderLoadingState(target, "開発チャットを読み込み中…");
+    try {
+      await loadThreads(path, target);
+    } catch (error) {
+      if (!isCancelled(error)) {
+        target.replaceChildren();
+        empty(target, "読み込みに失敗しました: " + (error.message || "通信エラー"));
+        report(error.message);
+      }
+    } finally {
+      if (trigger) {
+        delete trigger.dataset.loading;
+        trigger.removeAttribute("aria-busy");
+      }
+    }
   }
 
   function renderReplyBody(message, job) {
@@ -1755,19 +1816,40 @@
     }
   }
 
-  async function openThread(id) {
+  async function openThread(id, hint = null) {
     if (!developVisible()) return;
     const reqSeq = ++threadRequestSeq;
     openingThread = true;
     const prevView = currentView;
     const threadChanged = currentThread?.thread_id !== id;
     const wasJustSubmitted = justSubmittedThreadId === id;
+    const trigger = hint?.control || null;
+    if (trigger) {
+      trigger.dataset.loading = "true";
+      trigger.setAttribute("aria-busy", "true");
+    }
+    if (threadChanged && !wasJustSubmitted) {
+      const hintRepo = hint?.repository ?? currentRepo;
+      currentThread = null;
+      newThreadId = undefined;
+      currentRepo = hintRepo;
+      show("thread");
+      $("development-thread-rename-form").hidden = true;
+      $("development-thread-title").textContent = hint?.title || "読み込み中…";
+      $("development-nav-thread").textContent = hint?.title || "読み込み中…";
+      const hintParent = repositories.find((item) => item.path === hintRepo);
+      $("development-back-thread").textContent = "← " + (hintParent?.name || (hintRepo ? "リポジトリ" : "一覧"));
+      $("development-thread-meta").textContent = "スレッドを読み込み中…";
+      $("development-thread-attach").hidden = true;
+      renderLoadingState($("development-thread-history"), "開発チャットを読み込み中…");
+      scrollViewToDefaultPosition("thread");
+    }
     try {
       const data = await api("/threads/" + encodeURIComponent(id));
       if (reqSeq !== threadRequestSeq) return;
       currentThread = data;
       currentRepo = data.repository;
-      show("thread");
+      if (currentView !== "thread") show("thread");
       if (threadChanged) $("development-thread-rename-form").hidden = true;
       $("development-thread-title").textContent = data.title || "開発チャット";
       $("development-nav-thread").textContent = data.title || "開発チャット";
@@ -1795,8 +1877,20 @@
         scrollViewToDefaultPosition("thread");
       }
     } catch (error) {
-      if (!isCancelled(error) && reqSeq === threadRequestSeq) report(error.message);
+      if (!isCancelled(error) && reqSeq === threadRequestSeq) {
+        if (threadChanged && !wasJustSubmitted) {
+          $("development-thread-meta").textContent = "読み込みに失敗しました";
+          const history = $("development-thread-history");
+          history.replaceChildren();
+          empty(history, "読み込みに失敗しました: " + (error.message || "通信エラー"));
+        }
+        report(error.message);
+      }
     } finally {
+      if (trigger) {
+        delete trigger.dataset.loading;
+        trigger.removeAttribute("aria-busy");
+      }
       if (reqSeq === threadRequestSeq) openingThread = false;
     }
   }
@@ -2223,6 +2317,7 @@
   window.addEventListener("petit:area-change", (event) => {
     if (event.detail?.area === "development") {
       const hasLinkedThread = new URL(window.location.href).searchParams.has("dev_thread");
+      animateViewEnter(levels[currentView], "fade");
       refresh();
       openLinkedThread();
       if (!hasLinkedThread) scrollViewToDefaultPosition(currentView);

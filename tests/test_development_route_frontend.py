@@ -248,6 +248,27 @@ def test_develop_defers_collapsed_dom_and_throttles_live_updates():
     assert "populateOverflow" in script
     assert "mountCard" in script
     assert "scheduleDraft" in script
+
+
+def test_develop_shows_loading_feedback_and_transition_animation_immediately():
+    script = read("development.js")
+    assert "function animateViewEnter(" in script
+    assert "function renderLoadingState(" in script
+    assert "Promise.all([api(\"/workspaces\"), api(\"/threads\")])" in script
+    assert 'renderLoadingState(target, "開発チャットを読み込み中…");' in script
+    assert 'renderLoadingState($("development-thread-history"), "開発チャットを読み込み中…");' in script
+    assert 'trigger.dataset.loading = "true";' in script
+    assert 'animateViewEnter(levels[currentView], "fade");' in script
+    assert "currentThread = null;" in script.split("async function openThread(")[1].split("await api(")[0]
+    assert "innerHTML" not in script
+
+    css = read("development.css")
+    assert "@keyframes devLevelEnterForward" in css
+    assert "@keyframes devLevelEnterBack" in css
+    assert "@keyframes devLevelEnterFade" in css
+    assert ".development-loading-spinner" in css
+    assert '.development-thread-card[data-loading="true"]' in css
+    assert ".development-level.is-view-entering" in css
     assert "mountChanges(panel, job, onError, latest)" in script
     assert "innerHTML" not in script
 
